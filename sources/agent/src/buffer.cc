@@ -161,6 +161,13 @@ std::vector<BufferKey> MetricsBuffer::GetAllKeys() const {
   return keys_;
 }
 
+size_t MetricsBuffer::BufferedMetricCount() const {
+  std::lock_guard lock(mutex_);
+  size_t count = 0;
+  for (const auto& [_, series] : series_) count += series->Size();
+  return count;
+}
+
 BufferKey MetricsBuffer::MakeBufferKey(const Metric& metric) {
   BufferKey key;
   key.metric_type = static_cast<int32_t>(metric.type);

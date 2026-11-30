@@ -9,10 +9,15 @@ std::string Encode(const ControlCommand& command) {
     if (!start->path || start->path->empty()) return "dump_start";
     return "dump_start;" + start->path->string();
   }
+  if (std::holds_alternative<Status>(command)) {
+    return std::get<Status>(command).verbose ? "status;verbose" : "status";
+  }
   return "dump_end";
 }
 
 std::optional<ControlCommand> Decode(std::string_view payload) {
+  if (payload == "status") return Status{};
+  if (payload == "status;verbose") return Status{true};
   if (payload == "dump_end") return DumpEnd{};
   constexpr std::string_view kPrefix = "dump_start;";
   if (payload == "dump_start" || payload == kPrefix) return DumpStart{};

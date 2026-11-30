@@ -1,3 +1,4 @@
+#include <atomic>
 #include <iostream>
 #include <string>
 
@@ -68,22 +69,25 @@ int agent_mode(int argc, const char* const* argv) {
 
     std::shared_ptr<MetricsBuffer> buffer =
         std::make_shared<MetricsBuffer>(agent_config);
+    std::atomic<bool> server_connected = false;
     Scheduler scheduler(agent_config, std::move(active_collectors), buffer,
-                        logger->WithName("Scheduler"));
+                        server_connected, logger->WithName("Scheduler"));
 
     auto grpc_logger = logger->WithName("gRPC");
-    std::jthread grpc_thread(
-        [logger = std::move(grpc_logger), &agent_config, &buffer]() {
-          if (auto channel = client::Client::CreateChannel(
-                  agent_config.server_address + ":" +
-                  std::to_string(agent_config.server_port))) {
-            client::Client grpc_client(channel, agent_config, buffer,
-                                       logger->WithName("gRPC Client"));
-            grpc_client.Connect();
-          } else {
-            logger->Log(LogLevel::ERROR_LEVEL, "Failed to create gRPC channel");
-          }
-        });
+    std::jthread grpc_thread([logger = std::move(grpc_logger), &agent_config,
+                              &buffer, &server_connected]() {
+      if (auto channel = client::Client::CreateChannel(
+              agent_config.server_address + ":" +
+              std::to_string(agent_config.server_port))) {
+        server_connected.store(true);
+        client::Client grpc_client(channel, agent_config, buffer,
+                                   logger->WithName("gRPC Client"));
+        grpc_client.Connect();
+        server_connected.store(false);
+      } else {
+        logger->Log(LogLevel::ERROR_LEVEL, "Failed to create gRPC channel");
+      }
+    });
 
     scheduler.Run();
 

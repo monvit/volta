@@ -50,6 +50,19 @@ int RunExportStart(Args args) {
 
 int RunExportStop(Args) { return SendControlCommand(control::DumpEnd{}); }
 
+int RunStatus(Args args) {
+  bool verbose = false;
+  for (const char* arg : args) {
+    if (std::string_view(arg) == "--verbose" || std::string_view(arg) == "-v") {
+      verbose = true;
+    } else {
+      std::cerr << "error: usage: volta status [--verbose|-v]\n";
+      return 1;
+    }
+  }
+  return SendControlCommand(control::Status{verbose});
+}
+
 int RunConfigInit(Args args) {
   if (args.size() > 1) {
     std::cerr << "error: usage: volta config init [PATH]\n";
@@ -106,6 +119,7 @@ int RunVoltaCli(int argc, const char* argv[]) {
            {"init", RunConfigInit, "Write a default config to [PATH]"},
        },
        "Manage configuration"},
+      {"status", RunStatus, "Show agent status (--verbose to include config)"},
   };
   return cli::Dispatch(argc, argv, kTree);
 }

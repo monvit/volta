@@ -8,6 +8,7 @@
 #include <utility>
 #include <variant>
 
+#include "config/config_loader.h"
 #include "control/control_command.h"
 #include "control/control_socket_path.h"
 
@@ -21,11 +22,13 @@ using logging::LogLevel;
 Scheduler::Scheduler(const config::Config& config,
                      std::vector<collectors::Collector*>&& collectors,
                      std::shared_ptr<MetricsBuffer> buffer,
+                     std::atomic<bool>& server_connected,
                      std::unique_ptr<logging::Logger> logger)
     : logger_(std::move(logger)),
       collectors_(std::move(collectors)),
       config_(config),
       buffer_(buffer),
+      server_connected_(server_connected),
       exporter_(config),
       control_socket_(
           control::ResolveControlSocketPath(control::ControlPathSide::kDaemon)
@@ -51,6 +54,23 @@ void Scheduler::Run() {
               reply.ok ? LogLevel::INFO_LEVEL : LogLevel::WARNING_LEVEL, "{}",
               reply.message);
           return reply;
+        }
+        if (const auto* status = std::get_if<control::Status>(&*command)) {
+          std::ostringstream message;
+          message << "Agent: running\n"
+                  << "Buffered metrics: " << buffer_->BufferedMetricCount()
+                  << "\n";
+          if (server_connected_.load()) {
+            message << "Server: connected (" << config_.server_address << ':'
+                    << config_.server_port << ")\n";
+          } else {
+            message << "Server: disconnected\n";
+          }
+          if (status->verbose) {
+            message << "Loaded configuration:\n"
+                    << config::ConfigLoader::SerializeConfig(config_);
+          }
+          return {true, message.str()};
         }
         auto reply = FormatDumpReply(exporter_.EndDump());
         logger_->Log(LogLevel::INFO_LEVEL, "{}", reply.message);

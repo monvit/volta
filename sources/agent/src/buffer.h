@@ -97,6 +97,7 @@ class MetricsBuffer {
   std::shared_ptr<SeriesBuffer> GetBuffer(const BufferKey& key) const;
   std::vector<BufferKey> GetAllKeys() const;
   std::vector<std::pair<BufferKey, Sample>> LatestSamples() const;
+  size_t BufferedMetricCount() const;
 
   static BufferKey MakeBufferKey(const Metric& metric);
 
