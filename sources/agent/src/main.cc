@@ -1,17 +1,12 @@
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <string>
-#include <string_view>
 
+#include "cli/cli.h"
 #include "client/volta_collector_client.h"
 #include "collectors/collector.h"
 #include "config/config.h"
 #include "config/config_loader.h"
 #include "config/config_resolution.h"
-#include "control/control_command.h"
-#include "control/control_socket.h"
-#include "control/control_socket_path.h"
 #include "logger/logger_builder.h"
 #include "scheduler.h"
 
@@ -30,146 +25,23 @@ void install_signal_handlers() {
   sigaction(SIGTERM, &sa, nullptr);
 }
 
-int SendControlCommand(const control::ControlCommand& command) {
-  try {
-    auto path =
-        control::ResolveControlSocketPath(control::ControlPathSide::kCli);
-    int err = 0;
-    auto reply =
-        control::SendRequest(path.string(), control::Encode(command), &err);
-    if (!reply) {
-      std::cerr << "error: " << control::DescribeSendError(err) << "\n";
-      return 1;
-    }
-    if (!reply->ok) {
-      std::cerr << "error: " << reply->message << "\n";
-      return 1;
-    }
-    std::cout << reply->message << "\n";
-    return 0;
-  } catch (const std::exception& ex) {
-    std::cerr << "error: " << ex.what() << "\n";
-    return 1;
-  }
-}
-
-struct CliCommand {
-  std::string_view name;
-  int (*run)(int argc, const char* argv[]);
-};
-
-int RunExportStart(int argc, const char* argv[]) {
-  control::DumpStart command;
-  if (argc >= 4) command.path = std::filesystem::absolute(argv[3]);
-  return SendControlCommand(command);
-}
-
-int RunExportStop(int, const char**) {
-  return SendControlCommand(control::DumpEnd{});
-}
-
-int RunConfigInit(int argc, const char* argv[]) {
-  if (argc > 4) {
-    std::cerr << "error: usage: volta config init [PATH]\n";
-    return 1;
-  }
-  const std::filesystem::path path =
-      argc == 4 ? std::filesystem::path(argv[3])
-                : std::filesystem::path(config::kSystemConfigPath);
-  std::error_code ec;
-  if (std::filesystem::exists(path, ec)) {
-    std::cerr << "error: config already exists: " << path << "\n";
-    return 1;
-  }
-  if (ec) {
-    std::cerr << "error: cannot inspect " << path << ": " << ec.message()
-              << "\n";
-    return 1;
-  }
-  if (!path.parent_path().empty()) {
-    std::filesystem::create_directories(path.parent_path(), ec);
-    if (ec) {
-      std::cerr << "error: cannot create " << path.parent_path() << ": "
-                << ec.message() << "\n";
-      return 1;
-    }
-  }
-  std::ofstream out(path, std::ios::out | std::ios::trunc);
-  if (!out) {
-    std::cerr << "error: cannot create config: " << path << "\n";
-    return 1;
-  }
-  out << config::ConfigLoader::SerializeConfig(
-      config::ConfigLoader::LoadDefaultConfig());
-  if (!out) {
-    std::cerr << "error: failed writing config: " << path << "\n";
-    return 1;
-  }
-  std::cout << "Created config: " << path << "\n";
-  return 0;
-}
-
-int RunConfig(int argc, const char* argv[]) {
-  if (argc < 3 || std::string_view(argv[2]) != "init") {
-    std::cerr << "error: expected 'volta config init [PATH]'\n";
-    return 1;
-  }
-  return RunConfigInit(argc, argv);
-}
-
-int RunExport(int argc, const char* argv[]) {
-  if (argc < 3) {
-    std::cerr << "error: missing export command (expected start or stop)\n";
-    return 1;
-  }
-  static constexpr CliCommand kExport[] = {
-      {"start", RunExportStart},
-      {"stop", RunExportStop},
-  };
-  std::string_view name(argv[2]);
-  for (const auto& subcommand : kExport) {
-    if (name == subcommand.name) return subcommand.run(argc, argv);
-  }
-  std::cerr << "error: unknown export command '" << name
-            << "' (expected start or stop)\n";
-  return 1;
-}
-
-int cli_mode(int argc, const char* argv[]) {
-  if (argc < 2) {
-    std::cerr << "error: missing command (expected config or export)\n";
-    return 1;
-  }
-  static constexpr CliCommand kCommands[] = {
-      {"config", RunConfig},
-      {"export", RunExport},
-  };
-  std::string_view name(argv[1]);
-  for (const auto& command : kCommands) {
-    if (name == command.name) return command.run(argc, argv);
-  }
-  std::cerr << "error: unknown command '" << name
-            << "' (expected config or export)\n";
-  return 1;
-}
-
 int agent_mode(int argc, const char* const* argv) {
   config::Config default_config;
   auto logger = logging::BuildLogger(default_config);
 
-  auto cli = config::ParseCli(argc, argv);
-  if (!cli) {
+  auto cli_options = cli::ParseAgentOptions(argc, argv);
+  if (!cli_options) {
     logger->Log(LogLevel::ERROR_LEVEL, "Invalid arguments (try --help)");
     return 2;
   }
-  if (cli->show_help) {
-    config::PrintAgentHelp(argv[0]);
+  if (cli_options->show_help) {
+    cli::PrintAgentHelp(argv[0]);
     return 0;
   }
 
   config::ResolvedConfig resolved;
   try {
-    resolved = config::ResolveConfig(*cli);
+    resolved = config::ResolveConfig(cli_options->config_path);
   } catch (const config::ResolutionError& e) {
     logger->Log(LogLevel::ERROR_LEVEL, "{}", e.what());
     return 1;
@@ -227,7 +99,7 @@ int main(int argc, const char* argv[]) {
   std::string program_name(argv[0]);
 
   if (program_name.ends_with("volta"))
-    return cli_mode(argc, argv);
+    return cli::RunVoltaCli(argc, argv);
   else if (program_name.ends_with("voltad"))
     return agent_mode(argc, argv);
   std::cerr << "This is a busy box style binary.\nLink it as \"volta\" or "
