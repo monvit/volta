@@ -58,7 +58,7 @@ void Scheduler::Run() {
         if (const auto* status = std::get_if<control::Status>(&*command)) {
           std::ostringstream message;
           message << "Agent: running\n"
-                  << "Buffered metrics: " << buffer_->BufferedMetricCount()
+                  << "Buffered samples: " << buffer_->BufferedSampleCount()
                   << "\n";
           if (server_connected_.load()) {
             message << "Server: connected (" << config_.server_address << ':'

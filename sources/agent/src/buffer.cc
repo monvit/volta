@@ -161,7 +161,7 @@ std::vector<BufferKey> MetricsBuffer::GetAllKeys() const {
   return keys_;
 }
 
-size_t MetricsBuffer::BufferedMetricCount() const {
+size_t MetricsBuffer::BufferedSampleCount() const {
   std::lock_guard lock(mutex_);
   size_t count = 0;
   for (const auto& [_, series] : series_) count += series->Size();
