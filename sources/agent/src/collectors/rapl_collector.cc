@@ -5,6 +5,7 @@
 #include <fstream>
 #include <limits>
 #include <regex>
+#include <utility>
 
 namespace volta {
 namespace agent {
@@ -12,13 +13,16 @@ namespace collectors {
 
 namespace {
 
-constexpr const char* kPowercapRoot = "/sys/class/powercap";
 constexpr double kMicrojoulesPerJoule = 1.0e6;
+constexpr auto kMinSampleInterval = std::chrono::milliseconds(1);
 
 const std::regex kPackageNameRegex(R"(^package(-[0-9]+)?$)");
 const std::regex kPackageIndexRegex(R"(^package-([0-9]+)$)");
 
 }  // namespace
+
+RaplCollector::RaplCollector(std::filesystem::path powercap_root, ClockFn clock)
+    : powercap_root_(std::move(powercap_root)), clock_(std::move(clock)) {}
 
 bool RaplCollector::IsPackageName(const std::string& name) {
   return std::regex_match(name, kPackageNameRegex);
@@ -75,10 +79,10 @@ std::vector<RaplCollector::PackageZone> RaplCollector::DiscoverPackages()
     const {
   std::vector<PackageZone> packages;
   std::error_code ec;
-  const std::filesystem::path root(kPowercapRoot);
-  if (!std::filesystem::is_directory(root, ec)) return packages;
+  if (!std::filesystem::is_directory(powercap_root_, ec)) return packages;
 
-  for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+  for (const auto& entry :
+       std::filesystem::directory_iterator(powercap_root_, ec)) {
     if (!entry.is_directory()) continue;
 
     const auto zone_dir = entry.path();
@@ -129,6 +133,7 @@ bool RaplCollector::Start(const std::vector<MetricType>& metrics) {
 
   active_ = *it;
   last_energy_uj_ = energy;
+  last_read_time_ = clock_();
   initialized_ = true;
   return true;
 }
@@ -143,10 +148,17 @@ void RaplCollector::Collect(std::vector<Metric>& metrics) {
 
   uint64_t energy = 0;
   if (!ReadU64File(active_.path / "energy_uj", &energy)) return;
+  const auto now = clock_();
+
+  const auto elapsed = now - last_read_time_;
+  if (elapsed < kMinSampleInterval) return;
 
   const uint64_t delta_uj =
       DeltaEnergyUj(energy, last_energy_uj_, active_.max_energy_range_uj);
   last_energy_uj_ = energy;
+  last_read_time_ = now;
+
+  const double elapsed_s = std::chrono::duration<double>(elapsed).count();
 
   Metric m;
   m.type = MetricType::METRIC_TYPE_CPU_POWER_PACKAGE;
@@ -154,7 +166,7 @@ void RaplCollector::Collect(std::vector<Metric>& metrics) {
   cpu_id.set_socket_index(active_.socket_index >= 0 ? active_.socket_index : 0);
   cpu_id.set_core_index(0);
   m.devId = DeviceId{std::move(cpu_id)};
-  m.value = static_cast<double>(delta_uj) / kMicrojoulesPerJoule;
+  m.value = (static_cast<double>(delta_uj) / kMicrojoulesPerJoule) / elapsed_s;
   m.timestamp = std::chrono::system_clock::now().time_since_epoch().count();
   metrics.push_back(m);
 }

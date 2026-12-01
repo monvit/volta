@@ -136,10 +136,8 @@ void NvmlCollector::Collect(std::vector<Metric>& metrics) {
     nvmlMemory_t memory;
     result = nvml.DeviceGetMemoryInfo(device_handle_, &memory);
     if (result == NVML_SUCCESS) {
-      metrics.push_back(
-          {MetricType::METRIC_TYPE_GPU_VRAM_USED, gpu_id_,
-           static_cast<double>(memory.used) / static_cast<double>(memory.total),
-           now});
+      metrics.push_back({MetricType::METRIC_TYPE_GPU_VRAM_USED, gpu_id_,
+                         static_cast<double>(memory.used), now});
     }
   }
 }
