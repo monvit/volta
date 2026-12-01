@@ -40,42 +40,44 @@ void Scheduler::Run() {
                "Starting collection loop (Interval: {} ms)",
                config_.collection_interval.count());
 
-  control_socket_.Listen(
-      [this](std::string_view message) -> control::ControlReply {
-        auto command = control::Decode(message);
-        if (!command) {
-          logger_->Log(LogLevel::WARNING_LEVEL,
-                       "control socket: unrecognized command");
-          return {false, "Unrecognized command"};
-        }
-        if (const auto* start = std::get_if<control::DumpStart>(&*command)) {
-          auto reply = FormatDumpReply(exporter_.StartDump(start->path));
-          logger_->Log(
-              reply.ok ? LogLevel::INFO_LEVEL : LogLevel::WARNING_LEVEL, "{}",
-              reply.message);
-          return reply;
-        }
-        if (const auto* status = std::get_if<control::Status>(&*command)) {
-          std::ostringstream message;
-          message << "Agent: running\n"
-                  << "Buffered samples: " << buffer_->BufferedSampleCount()
-                  << "\n";
-          if (server_connected_.load()) {
-            message << "Server: connected (" << config_.server_address << ':'
-                    << config_.server_port << ")\n";
-          } else {
-            message << "Server: disconnected\n";
-          }
-          if (status->verbose) {
-            message << "Loaded configuration:\n"
-                    << config::ConfigLoader::SerializeConfig(config_);
-          }
-          return {true, message.str()};
-        }
-        auto reply = FormatDumpReply(exporter_.EndDump());
-        logger_->Log(LogLevel::INFO_LEVEL, "{}", reply.message);
-        return reply;
-      });
+  control_socket_.Listen([this](std::string_view message)
+                             -> control::ControlReply {
+    auto command = control::Decode(message);
+    if (!command) {
+      logger_->Log(LogLevel::WARNING_LEVEL,
+                   "control socket: unrecognized command");
+      return {false, "Unrecognized command"};
+    }
+    if (const auto* start = std::get_if<control::DumpStart>(&*command)) {
+      auto reply = FormatDumpReply(exporter_.StartDump(start->path));
+      logger_->Log(reply.ok ? LogLevel::INFO_LEVEL : LogLevel::WARNING_LEVEL,
+                   "{}", reply.message);
+      return reply;
+    }
+    if (const auto* status = std::get_if<control::Status>(&*command)) {
+      std::ostringstream message;
+      message << "Agent: running\n"
+              << "Buffered samples: " << buffer_->BufferedSampleCount() << "\n";
+      if (server_connected_.load()) {
+        message << "Server: connected (" << config_.server_address << ':'
+                << config_.server_port << ")\n";
+      } else {
+        message << "Server: disconnected\n";
+      }
+      if (status->verbose) {
+        message << "Loaded configuration:\n"
+                << config::ConfigLoader::SerializeConfig(config_);
+      }
+      return {true, message.str()};
+    }
+    if (std::get_if<control::DumpEnd>(&*command)) {
+      auto reply = FormatDumpReply(exporter_.EndDump());
+      logger_->Log(LogLevel::INFO_LEVEL, "{}", reply.message);
+      return reply;
+    }
+    logger_->Log(LogLevel::WARNING_LEVEL, "control socket: unhandled command");
+    return {false, "Unhandled command"};
+  });
 
   std::vector<Metric> metrics;
   metrics.reserve(config_.requestedMetrics.size());
