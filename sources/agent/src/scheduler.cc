@@ -8,6 +8,7 @@
 #include <utility>
 #include <variant>
 
+#include "config/config_loader.h"
 #include "control/control_command.h"
 #include "control/control_socket_path.h"
 
@@ -21,16 +22,17 @@ using logging::LogLevel;
 Scheduler::Scheduler(const config::Config& config,
                      std::vector<collectors::Collector*>&& collectors,
                      std::shared_ptr<MetricsBuffer> buffer,
+                     std::atomic<bool>& server_connected,
                      std::unique_ptr<logging::Logger> logger)
     : logger_(std::move(logger)),
       collectors_(std::move(collectors)),
       config_(config),
       buffer_(buffer),
+      server_connected_(server_connected),
       exporter_(config),
       control_socket_(
           control::ResolveControlSocketPath(control::ControlPathSide::kDaemon)
               .string(),
-          control::ControlSocket::Role::kServer,
           logger_->WithName("ControlSocket")) {}
 
 void Scheduler::Run() {
@@ -38,22 +40,43 @@ void Scheduler::Run() {
                "Starting collection loop (Interval: {} ms)",
                config_.collection_interval.count());
 
-  control_socket_.Listen([this](std::string_view message) {
+  control_socket_.Listen([this](std::string_view message)
+                             -> control::ControlReply {
     auto command = control::Decode(message);
     if (!command) {
       logger_->Log(LogLevel::WARNING_LEVEL,
-                   "control socket: dropped unrecognized command");
-      return;
+                   "control socket: unrecognized command");
+      return {false, "Unrecognized command"};
     }
     if (const auto* start = std::get_if<control::DumpStart>(&*command)) {
-      exporter_.StartDump(start->path);
-      const auto dump_dir = start->path ? start->path->string()
-                                        : std::string("configured directory");
-      logger_->Log(LogLevel::INFO_LEVEL, "Dump started to {}", dump_dir);
-    } else {
-      exporter_.EndDump();
-      logger_->Log(LogLevel::INFO_LEVEL, "Dump ended");
+      auto reply = FormatDumpReply(exporter_.StartDump(start->path));
+      logger_->Log(reply.ok ? LogLevel::INFO_LEVEL : LogLevel::WARNING_LEVEL,
+                   "{}", reply.message);
+      return reply;
     }
+    if (const auto* status = std::get_if<control::Status>(&*command)) {
+      std::ostringstream message;
+      message << "Agent: running\n"
+              << "Buffered samples: " << buffer_->BufferedSampleCount() << "\n";
+      if (server_connected_.load()) {
+        message << "Server: connected (" << config_.server_address << ':'
+                << config_.server_port << ")\n";
+      } else {
+        message << "Server: disconnected\n";
+      }
+      if (status->verbose) {
+        message << "Loaded configuration:\n"
+                << config::ConfigLoader::SerializeConfig(config_);
+      }
+      return {true, message.str()};
+    }
+    if (std::get_if<control::DumpEnd>(&*command)) {
+      auto reply = FormatDumpReply(exporter_.EndDump());
+      logger_->Log(LogLevel::INFO_LEVEL, "{}", reply.message);
+      return reply;
+    }
+    logger_->Log(LogLevel::WARNING_LEVEL, "control socket: unhandled command");
+    return {false, "Unhandled command"};
   });
 
   std::vector<Metric> metrics;
@@ -71,8 +94,12 @@ void Scheduler::Run() {
 
     std::this_thread::sleep_for(config_.collection_interval);
   }
-  exporter_.EndDump();
+  // Stop accepting control commands before closing the dump so a late
+  // dump_start cannot open a file after shutdown cleanup.
   control_socket_.StopListening();
+  if (auto stopped = exporter_.EndDump()) {
+    logger_->Log(LogLevel::INFO_LEVEL, "Dump stopped: {}", stopped->string());
+  }
 }
 
 std::string Scheduler::DescribeKey(const BufferKey& key) {
