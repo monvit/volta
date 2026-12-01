@@ -30,6 +30,7 @@ void RamCollector::Collect(std::vector<Metric>& metrics) {
   uint64_t used = 0;
   uint64_t total = 0;
   ReadStats(used, total);
+  if (total == 0) return;
 
   auto now = std::chrono::system_clock::now().time_since_epoch().count();
   if (needs_total) {
@@ -64,7 +65,7 @@ void RamCollector::ReadStats(uint64_t& used, uint64_t& total) {
     if (total > 0 && available > 0) break;
   }
 
-  used = total - available;
+  used = total >= available ? (total - available) : 0;
 }
 
 }  // namespace collectors
