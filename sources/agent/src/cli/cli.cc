@@ -137,7 +137,7 @@ std::optional<AgentOptions> ParseAgentOptions(int argc,
   AgentOptions opts;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
-    if (arg == "--help" || arg == "-h") {
+    if (IsHelpFlag(arg)) {
       opts.show_help = true;
       continue;
     }

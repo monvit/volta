@@ -14,6 +14,10 @@ namespace volta::agent::cli {
 using Args = std::span<const char* const>;
 using Handler = std::function<int(Args)>;
 
+inline bool IsHelpFlag(std::string_view arg) {
+  return arg == "--help" || arg == "-h";
+}
+
 struct Command {
   std::string name;
   std::string help;

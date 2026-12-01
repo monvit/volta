@@ -6,8 +6,6 @@
 namespace volta::agent::cli {
 namespace {
 
-bool IsHelpFlag(std::string_view s) { return s == "--help" || s == "-h"; }
-
 void PrintGroupHelp(std::ostream& os, const std::string& path,
                     const std::vector<Command>& commands) {
   os << "Usage: " << path << " <command> [args...]\n\nCommands:\n";
