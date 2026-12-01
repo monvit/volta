@@ -17,7 +17,11 @@ struct DumpStart {
 
 struct DumpEnd {};
 
-using ControlCommand = std::variant<DumpStart, DumpEnd>;
+struct Status {
+  bool verbose = false;
+};
+
+using ControlCommand = std::variant<DumpStart, DumpEnd, Status>;
 
 struct ControlReply {
   bool ok = false;

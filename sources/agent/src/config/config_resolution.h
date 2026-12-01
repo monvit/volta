@@ -38,16 +38,8 @@ struct ResolvedConfig {
   ConfigSource source = ConfigSource::kBuiltinDefaults;
 };
 
-struct CliOptions {
-  std::optional<std::filesystem::path> config_flag;
-  bool show_help = false;
-};
-
-std::optional<CliOptions> ParseCli(int argc, const char* const* argv);
-void PrintAgentHelp(const char* prog);
-
 ResolvedConfig ResolveConfig(
-    const CliOptions& cli,
+    const std::optional<std::filesystem::path>& cli_config,
     const std::filesystem::path& system_path = kSystemConfigPath);
 
 }  // namespace config

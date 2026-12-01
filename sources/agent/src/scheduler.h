@@ -1,6 +1,7 @@
 #ifndef VOLTA_AGENT_SRC_SCHEDULER_H_
 #define VOLTA_AGENT_SRC_SCHEDULER_H_
 
+#include <atomic>
 #include <csignal>
 #include <memory>
 #include <string>
@@ -24,6 +25,7 @@ class Scheduler {
   explicit Scheduler(const config::Config& config,
                      std::vector<collectors::Collector*>&& collectors,
                      std::shared_ptr<MetricsBuffer> buffer,
+                     std::atomic<bool>& server_connected,
                      std::unique_ptr<logging::Logger> logger);
 
   void Run();
@@ -38,6 +40,7 @@ class Scheduler {
   std::vector<collectors::Collector*> collectors_;
   const config::Config& config_;
   std::shared_ptr<MetricsBuffer> buffer_;
+  std::atomic<bool>& server_connected_;
   Exporter exporter_;
   control::ControlSocket control_socket_;
 };

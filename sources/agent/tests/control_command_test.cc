@@ -26,6 +26,14 @@ TEST(ControlCommandTest, RoundTrip) {
   auto end = Decode(Encode(DumpEnd{}));
   ASSERT_TRUE(end.has_value());
   EXPECT_TRUE(std::holds_alternative<DumpEnd>(*end));
+
+  auto status = Decode(Encode(Status{}));
+  ASSERT_TRUE(status.has_value());
+  EXPECT_FALSE(std::get<Status>(*status).verbose);
+
+  auto verbose_status = Decode(Encode(Status{true}));
+  ASSERT_TRUE(verbose_status.has_value());
+  EXPECT_TRUE(std::get<Status>(*verbose_status).verbose);
 }
 
 TEST(ControlCommandTest, WireQuirks) {
