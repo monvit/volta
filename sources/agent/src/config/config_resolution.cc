@@ -3,7 +3,6 @@
 #include <cerrno>
 #include <cstdlib>
 #include <fstream>
-#include <iostream>
 #include <string>
 #include <system_error>
 
@@ -49,47 +48,12 @@ const char* ConfigSourceToString(ConfigSource source) {
   return "unknown";
 }
 
-void PrintAgentHelp(const char* prog) {
-  std::cout << "Usage: " << prog << " [--config PATH] [--help]\n"
-            << "\n"
-            << "Volta monitoring agent (voltad).\n"
-            << "Config search order: --config >  $" << kConfigEnvVar << " > "
-            << kSystemConfigPath << " > built-in defaults.\n";
-}
-
-std::optional<CliOptions> ParseCli(int argc, const char* const* argv) {
-  CliOptions opts;
-  for (int i = 1; i < argc; ++i) {
-    const std::string arg = argv[i];
-    if (arg == "--help" || arg == "-h") {
-      opts.show_help = true;
-      continue;
-    }
-    if (arg == "--config") {
-      if (i + 1 >= argc) {
-        return std::nullopt;
-      }
-      opts.config_flag = std::filesystem::path(argv[++i]);
-      continue;
-    }
-    if (arg.starts_with("--config=")) {
-      const std::string path = arg.substr(std::string("--config=").size());
-      if (path.empty()) {
-        return std::nullopt;
-      }
-      opts.config_flag = std::filesystem::path(path);
-      continue;
-    }
-    return std::nullopt;
-  }
-  return opts;
-}
-
-ResolvedConfig ResolveConfig(const CliOptions& cli,
-                             const std::filesystem::path& system_path) {
-  if (cli.config_flag) {
-    RequireReadable(*cli.config_flag);
-    return ResolvedConfig{*cli.config_flag, ConfigSource::kCli};
+ResolvedConfig ResolveConfig(
+    const std::optional<std::filesystem::path>& cli_config,
+    const std::filesystem::path& system_path) {
+  if (cli_config) {
+    RequireReadable(*cli_config);
+    return ResolvedConfig{*cli_config, ConfigSource::kCli};
   }
 
   if (const char* env_val = std::getenv(kConfigEnvVar)) {
