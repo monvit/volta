@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove)
+        if command -v deb-systemd-invoke >/dev/null 2>&1; then
+            deb-systemd-invoke stop volta-agent.service >/dev/null || true
+        fi
+        # Remove enablement links on package removal; upgrades do not use this path.
+        if command -v deb-systemd-helper >/dev/null 2>&1; then
+            deb-systemd-helper disable volta-agent.service >/dev/null || true
+        fi
+        ;;
+esac
+
+exit 0

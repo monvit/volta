@@ -116,6 +116,48 @@ Unknown top-level keys are ignored with a warning.
 
 ## Install and Run as a systemd Service
 
+### Build a Debian package
+
+For a portable Debian 13 package from a Nix workstation, use the builder in
+`volta-flake`. It runs the build inside a Debian 13 container so the ELF uses
+Debian's loader and libraries instead of `/nix/store` paths:
+
+```bash
+nix run path:/path/to/volta-flake#build-agent-deb
+```
+
+The Debian 13 package is written to `sources/agent/build/`. For Ubuntu 26.04,
+use the matching target so the package records Ubuntu's library dependencies:
+
+```bash
+nix run path:/path/to/volta-flake#build-agent-ubuntu
+```
+
+That package is written to `sources/agent/build-ubuntu-26.04/`. See the
+corresponding builder READMEs for Docker requirements and output-directory
+overrides.
+
+Alternatively, if you are already building on Debian 13, configure with `/usr`
+as the install prefix and build the package directly:
+
+```bash
+cmake -S . -B build --preset default -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build --target package
+```
+
+This produces `build/volta-agent_*.deb`. The package installs `voltad`, the
+`volta` CLI hardlink, the systemd unit, and the sysusers definition. On
+installation its post-install script creates the `volta` service account/group
+and adds the invoking user (identified through `SUDO_USER` or `PKEXEC_UID`) to
+the `volta` group. If installing directly as root without either variable,
+add the desired login user manually with `usermod -aG volta USER`. The package
+reloads systemd's unit definitions; enable and start the service with
+`systemctl enable --now volta-agent`. Upgrades restart the service if it is
+already active. `apt remove` stops the service and removes its enablement link;
+`apt purge` also clears systemd helper state, but deliberately preserves the
+`volta` account, `/var/lib/volta`, and `/etc/volta` to avoid deleting data.
+Remove those manually only if you want a complete data reset.
+
 The install uses FHS paths: binaries in `bin`, the
 example configuration in `share/volta`, `volta-agent.service` in
 `lib/systemd/system`, and the `volta` user definition in `lib/sysusers.d`.

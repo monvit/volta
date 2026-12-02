@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(volta LANGUAGES CXX)
+project(volta VERSION 0.1.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -16,7 +16,12 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_L
 endif()
 
 # --- Dependencies ---
-find_package(protobuf CONFIG REQUIRED)
+# Nix/vcpkg provides a protobuf config package, while Debian ships the
+# FindProtobuf module instead. Support both without changing imported targets.
+find_package(protobuf CONFIG QUIET)
+if(NOT protobuf_FOUND)
+    find_package(Protobuf REQUIRED)
+endif()
 find_package(gRPC CONFIG REQUIRED)
 find_package(fmt CONFIG REQUIRED)
 find_package(tomlplusplus CONFIG REQUIRED)
@@ -116,12 +121,22 @@ target_compile_definitions(volta_lib PUBLIC
 
 # --- Agent executable ---
 add_executable(volta src/main.cc)
+set_target_properties(volta PROPERTIES OUTPUT_NAME voltad)
 target_link_libraries(volta PRIVATE volta_lib)
 
 install(TARGETS volta RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-file(CREATE_LINK volta "${CMAKE_CURRENT_BINARY_DIR}/voltad" SYMBOLIC)
-install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/voltad"
-    DESTINATION ${CMAKE_INSTALL_BINDIR})
+# The daemon and CLI are the same executable. argv[0] selects CLI behavior,
+# so install `volta` as a hardlink to `voltad` rather than a symlink.
+set(VOLTA_HARDLINK_INSTALL_CODE [=[
+    set(_volta_bindir "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_BINDIR@")
+    file(CREATE_LINK "${_volta_bindir}/voltad" "${_volta_bindir}/volta"
+         RESULT _volta_link_result)
+    if(_volta_link_result)
+        message(FATAL_ERROR "Could not create hardlink ${_volta_bindir}/volta -> voltad: ${_volta_link_result}")
+    endif()
+]=])
+string(CONFIGURE "${VOLTA_HARDLINK_INSTALL_CODE}" VOLTA_HARDLINK_INSTALL_CODE @ONLY)
+install(CODE "${VOLTA_HARDLINK_INSTALL_CODE}")
 install(FILES ${CMAKE_SOURCE_DIR}/agent.example.conf
     DESTINATION ${CMAKE_INSTALL_DATADIR}/volta
 )
@@ -201,6 +216,42 @@ endif()
 
 # TODO: find rocm_smi and oneapi level_zero
 # TODO: find PMU (libpfm)
+
+# --- Debian package ---
+set(CPACK_GENERATOR "DEB")
+set(CPACK_PACKAGE_NAME "volta-agent")
+set(CPACK_PACKAGE_VENDOR "Volta")
+set(CPACK_PACKAGE_CONTACT "Volta maintainers")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Volta system monitoring agent and CLI")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Volta maintainers")
+set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
+set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "arm64")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^i[3-6]86$")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "i386")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(armv7l|armv7)$")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "armhf")
+endif()
+if(CPACK_DEBIAN_PACKAGE_ARCHITECTURE)
+    set(CPACK_PACKAGE_FILE_NAME
+        "${CPACK_PACKAGE_NAME}_${CPACK_PACKAGE_VERSION}_${CPACK_DEBIAN_PACKAGE_ARCHITECTURE}")
+endif()
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "systemd, adduser")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/debian-control")
+foreach(script IN ITEMS postinst prerm postrm)
+    configure_file(packaging/debian/${script}.in
+                   "${CMAKE_CURRENT_BINARY_DIR}/debian-control/${script}" @ONLY)
+endforeach()
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+    "${CMAKE_CURRENT_BINARY_DIR}/debian-control/postinst"
+    "${CMAKE_CURRENT_BINARY_DIR}/debian-control/prerm"
+    "${CMAKE_CURRENT_BINARY_DIR}/debian-control/postrm")
+include(CPack)
 
 # --- Scripts ---
 find_program(GIT_EXE git)
