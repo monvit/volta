@@ -1,8 +1,10 @@
 #ifndef VOLTA_AGENT_SRC_COLLECTORS_RAPL_COLLECTOR_H_
 #define VOLTA_AGENT_SRC_COLLECTORS_RAPL_COLLECTOR_H_
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -15,11 +17,15 @@ namespace collectors {
 
 class RaplCollector final : public RegisteredCollector<RaplCollector> {
  public:
-  bool Init() override;
-  std::vector<Metric> Collect() override;
-  bool IsSupported() override;
+  using ClockFn = std::function<std::chrono::steady_clock::time_point()>;
+
+  RaplCollector() = default;
+  explicit RaplCollector(std::filesystem::path powercap_root,
+                         ClockFn clock = &std::chrono::steady_clock::now);
+
+  bool Start(const std::vector<MetricType>& metrics) override;
+  void Collect(std::vector<Metric>& metrics) override;
   std::vector<MetricType> Satisfiable() override;
-  void SetRequestedMetrics(const std::vector<MetricType>& metrics) override;
   std::string_view GetName() override { return "RAPL Collector"; }
 
  private:
@@ -39,10 +45,13 @@ class RaplCollector final : public RegisteredCollector<RaplCollector> {
   bool ReadU64File(const std::filesystem::path& path, uint64_t* out) const;
   bool ReadNameFile(const std::filesystem::path& path, std::string* out) const;
 
+  std::filesystem::path powercap_root_ = "/sys/class/powercap";
+  ClockFn clock_ = &std::chrono::steady_clock::now;
   std::vector<MetricType> requested_metrics_;
   bool initialized_ = false;
   PackageZone active_;
   uint64_t last_energy_uj_ = 0;
+  std::chrono::steady_clock::time_point last_read_time_{};
 };
 
 }  // namespace collectors
