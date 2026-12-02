@@ -21,3 +21,5 @@ sources/analysis/.venv/
 sources/analysis/.pytest_cache/
 sources/analysis/.ruff_cache/
 **/__pycache__/
+
+volta-document
