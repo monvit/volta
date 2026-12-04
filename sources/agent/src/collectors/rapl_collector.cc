@@ -182,10 +182,23 @@ bool RaplCollector::Start(const std::vector<MetricType>& metrics) {
   };
   const bool wants_package = wants(MetricType::METRIC_TYPE_CPU_POWER_PACKAGE);
   const bool wants_cores = wants(MetricType::METRIC_TYPE_CPU_POWER_CORES);
-  if (!wants_package && !wants_cores) return false;
+  const auto log_initialization_failure = [&](const std::string& reason) {
+    if (logger_) {
+      logger_->Log(logging::LogLevel::WARNING_LEVEL,
+                   "Failed to initialize RAPL collector: {}", reason);
+    }
+  };
+  if (!wants_package && !wants_cores) {
+    log_initialization_failure("no supported metrics were requested");
+    return false;
+  }
 
   auto packages = DiscoverPackages();
-  if (packages.empty()) return false;
+  if (packages.empty()) {
+    log_initialization_failure("no package zones found under " +
+                               powercap_root_.string());
+    return false;
+  }
 
   bool any_zone_initialized = false;
   if (wants_package) {
@@ -195,7 +208,11 @@ bool RaplCollector::Start(const std::vector<MetricType>& metrics) {
     if (it == packages.end()) it = packages.begin();
 
     uint64_t energy = 0;
-    if (!ReadU64File(it->path / "energy_uj", &energy)) return false;
+    if (!ReadU64File(it->path / "energy_uj", &energy)) {
+      log_initialization_failure("failed to read energy from " +
+                                 (it->path / "energy_uj").string());
+      return false;
+    }
     active_ = *it;
     if (it->socket_index < 0) active_.socket_index = 0;
     last_energy_uj_ = energy;
@@ -216,9 +233,15 @@ bool RaplCollector::Start(const std::vector<MetricType>& metrics) {
         std::remove_if(core_zones_.begin(), core_zones_.end(),
                        [](const CoreZone& zone) { return !zone.initialized; }),
         core_zones_.end());
+    if (core_zones_.empty() && any_zone_initialized) {
+      log_initialization_failure("no core zones could be initialized");
+    }
   }
 
   initialized_ = any_zone_initialized;
+  if (!initialized_) {
+    log_initialization_failure("no RAPL zones could be initialized");
+  }
   return initialized_;
 }
 
