@@ -218,12 +218,53 @@ endif()
 # TODO: find PMU (libpfm)
 
 # --- Debian package ---
+set(VOLTA_PACKAGE_VERSION "${PROJECT_VERSION}" CACHE STRING
+    "Upstream version to use in the Debian package")
+set(VOLTA_PACKAGE_DISTRO_TAG "" CACHE STRING
+    "Distribution tag for the Debian package (for example, ubuntu24.04 or deb13)")
+
+# Default the distro tag from the build environment, while allowing packaging
+# wrappers to pass an explicit target distro when cross-building.
+if(NOT VOLTA_PACKAGE_DISTRO_TAG)
+    set(_volta_os_id "")
+    set(_volta_os_version "")
+    if(EXISTS "/etc/os-release")
+        file(STRINGS "/etc/os-release" _volta_os_id_line REGEX "^ID=")
+        file(STRINGS "/etc/os-release" _volta_os_version_line REGEX "^VERSION_ID=")
+        string(REGEX REPLACE "^ID=\"?([^\"]*)\"?$" "\\1"
+               _volta_os_id "${_volta_os_id_line}")
+        string(REGEX REPLACE "^VERSION_ID=\"?([^\"]*)\"?$" "\\1"
+               _volta_os_version "${_volta_os_version_line}")
+    endif()
+    if(_volta_os_id STREQUAL "debian")
+        set(_volta_os_id "deb")
+    endif()
+    if(_volta_os_id AND _volta_os_version)
+        set(VOLTA_PACKAGE_DISTRO_TAG "${_volta_os_id}${_volta_os_version}")
+    else()
+        set(VOLTA_PACKAGE_DISTRO_TAG "linux")
+        message(WARNING
+            "Could not detect a distro tag; pass -DVOLTA_PACKAGE_DISTRO_TAG explicitly")
+    endif()
+endif()
+
+if(NOT VOLTA_PACKAGE_VERSION MATCHES "^[0-9][A-Za-z0-9.+~]*$")
+    message(FATAL_ERROR
+        "VOLTA_PACKAGE_VERSION must be a Debian-compatible upstream version (got '${VOLTA_PACKAGE_VERSION}')")
+endif()
+if(NOT VOLTA_PACKAGE_DISTRO_TAG MATCHES "^[a-z0-9][a-z0-9.+]*$")
+    message(FATAL_ERROR
+        "VOLTA_PACKAGE_DISTRO_TAG must contain lowercase letters, digits, dots, or plus signs (got '${VOLTA_PACKAGE_DISTRO_TAG}')")
+endif()
+
 set(CPACK_GENERATOR "DEB")
 set(CPACK_PACKAGE_NAME "volta-agent")
 set(CPACK_PACKAGE_VENDOR "Volta")
 set(CPACK_PACKAGE_CONTACT "Volta maintainers")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Volta system monitoring agent and CLI")
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_VERSION "${VOLTA_PACKAGE_VERSION}")
+set(CPACK_DEBIAN_PACKAGE_RELEASE "1~${VOLTA_PACKAGE_DISTRO_TAG}")
+set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Volta maintainers")
 set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
 set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
@@ -235,10 +276,6 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^i[3-6]86$")
     set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "i386")
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(armv7l|armv7)$")
     set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "armhf")
-endif()
-if(CPACK_DEBIAN_PACKAGE_ARCHITECTURE)
-    set(CPACK_PACKAGE_FILE_NAME
-        "${CPACK_PACKAGE_NAME}_${CPACK_PACKAGE_VERSION}_${CPACK_DEBIAN_PACKAGE_ARCHITECTURE}")
 endif()
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "systemd, adduser")

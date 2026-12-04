@@ -137,15 +137,20 @@ That package is written to `sources/agent/build-ubuntu-26.04/`. See the
 corresponding builder READMEs for Docker requirements and output-directory
 overrides.
 
-Alternatively, if you are already building on Debian 13, configure with `/usr`
-as the install prefix and build the package directly:
+Alternatively, configure with `/usr` as the install prefix and pass the
+package version and distro tag explicitly:
 
 ```bash
-cmake -S . -B build --preset default -DCMAKE_INSTALL_PREFIX=/usr
+cmake -S . -B build --preset default -DCMAKE_INSTALL_PREFIX=/usr \
+  -DVOLTA_PACKAGE_VERSION=0.1.0 -DVOLTA_PACKAGE_DISTRO_TAG=deb13
 cmake --build build --target package
 ```
 
-This produces `build/volta-agent_*.deb`. The package installs `voltad`, the
+For Ubuntu 24.04, use `-DVOLTA_PACKAGE_DISTRO_TAG=ubuntu24.04`. The version
+defaults to the project version, and the distro tag defaults to the build
+host's `/etc/os-release` when omitted. The resulting filename and Debian
+package version include a packaging revision and distro tag, for example
+`volta-agent_0.1.0-1~deb13_amd64.deb`. The package installs `voltad`, the
 `volta` CLI hardlink, the systemd unit, and the sysusers definition. On
 installation its post-install script creates the `volta` service account/group
 and adds the invoking user (identified through `SUDO_USER` or `PKEXEC_UID`) to
