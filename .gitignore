@@ -15,3 +15,7 @@ out/
 sources/server/pb/
 sources/server/server
 sources/server/tmp
+
+# --- Nix ---
+result
+result-*
