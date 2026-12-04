@@ -51,6 +51,9 @@ int agent_mode(int argc, const char* const* argv) {
   install_signal_handlers();
   try {
     auto agent_config = config::ConfigLoader::LoadConfig(resolved.path);
+    if (cli_options->log_level) {
+      agent_config.log_level = *cli_options->log_level;
+    }
     logger = logging::BuildLogger(agent_config);
 
     if (resolved.source == config::ConfigSource::kBuiltinDefaults) {

@@ -154,6 +154,19 @@ TEST_F(ConfigResolutionTest, ParseAgentOptions) {
 
   const char* argv5[] = {"prog", "--unknown"};
   EXPECT_FALSE(cli::ParseAgentOptions(2, argv5).has_value());
+
+  const char* argv6[] = {"prog", "--log-level", "DEBUG"};
+  auto o6 = cli::ParseAgentOptions(3, argv6);
+  ASSERT_TRUE(o6.has_value());
+  EXPECT_EQ(o6->log_level, logging::LogLevel::DEBUG_LEVEL);
+
+  const char* argv7[] = {"prog", "--log-level=warn"};
+  auto o7 = cli::ParseAgentOptions(2, argv7);
+  ASSERT_TRUE(o7.has_value());
+  EXPECT_EQ(o7->log_level, logging::LogLevel::WARNING_LEVEL);
+
+  const char* argv8[] = {"prog", "--log-level", "invalid"};
+  EXPECT_FALSE(cli::ParseAgentOptions(3, argv8).has_value());
 }
 
 TEST_F(ConfigResolutionTest, ResolutionPrecedence) {
