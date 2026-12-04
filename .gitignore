@@ -19,3 +19,4 @@ sources/server/tmp
 # --- Nix ---
 result
 result-*
+.data/

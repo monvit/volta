@@ -15,6 +15,7 @@
     inputs.blueprint {
       inherit inputs;
       prefix = "nix/";
+      nixpkgs.config.allowUnfree = true;
       nixpkgs.overlays = [
         inputs.nix-vite-plus.overlays.default
       ];
