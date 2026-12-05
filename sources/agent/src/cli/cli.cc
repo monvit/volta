@@ -1,5 +1,7 @@
 #include "cli/cli.h"
 
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -18,6 +20,19 @@ namespace volta {
 namespace agent {
 namespace cli {
 namespace {
+
+std::optional<logging::LogLevel> ParseLogLevel(std::string value) {
+  std::transform(value.begin(), value.end(), value.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  if (value == "trace" || value == "noisy")
+    return logging::LogLevel::NOISY_LEVEL;
+  if (value == "debug") return logging::LogLevel::DEBUG_LEVEL;
+  if (value == "info") return logging::LogLevel::INFO_LEVEL;
+  if (value == "warn" || value == "warning")
+    return logging::LogLevel::WARNING_LEVEL;
+  if (value == "error") return logging::LogLevel::ERROR_LEVEL;
+  return std::nullopt;
+}
 
 int SendControlCommand(const control::ControlCommand& command) {
   try {
@@ -125,9 +140,11 @@ int RunVoltaCli(int argc, const char* argv[]) {
 }
 
 void PrintAgentHelp(const char* prog) {
-  std::cout << "Usage: " << prog << " [--config PATH] [--help]\n"
+  std::cout << "Usage: " << prog
+            << " [--config PATH] [--log-level LEVEL] [--help]\n"
             << "\n"
             << "Volta monitoring agent (voltad).\n"
+            << "Log levels: trace, debug, info, warning, error.\n"
             << "Config search order: --config >  $" << config::kConfigEnvVar
             << " > " << config::kSystemConfigPath << " > built-in defaults.\n";
 }
@@ -150,6 +167,20 @@ std::optional<AgentOptions> ParseAgentOptions(int argc,
       const std::string path = arg.substr(std::string("--config=").size());
       if (path.empty()) return std::nullopt;
       opts.config_path = std::filesystem::path(path);
+      continue;
+    }
+    if (arg == "--log-level") {
+      if (i + 1 >= argc) return std::nullopt;
+      auto level = ParseLogLevel(argv[++i]);
+      if (!level) return std::nullopt;
+      opts.log_level = *level;
+      continue;
+    }
+    if (arg.starts_with("--log-level=")) {
+      auto level =
+          ParseLogLevel(arg.substr(std::string("--log-level=").size()));
+      if (!level) return std::nullopt;
+      opts.log_level = *level;
       continue;
     }
     return std::nullopt;

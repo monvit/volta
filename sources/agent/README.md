@@ -54,8 +54,11 @@ To configure without tests: `cmake -B build -S . --preset default -DBUILD_TESTIN
 ### 5. Run Agent Locally
 
 ```bash
-./build/voltad --config agent.conf
+./build/voltad --config agent.conf --log-level debug
 ```
+
+`--log-level` accepts `trace`, `debug`, `info`, `warning` (or `warn`), and
+`error`; when provided, it overrides `log_level` from the config file.
 
 A local daemon uses your `$XDG_RUNTIME_DIR` for its control socket. Since
 Linux 5.10, only root can read the RAPL `energy_uj` counters, so a daemon run

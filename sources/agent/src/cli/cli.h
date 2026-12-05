@@ -4,12 +4,15 @@
 #include <filesystem>
 #include <optional>
 
+#include "logger/logger.h"
+
 namespace volta {
 namespace agent {
 namespace cli {
 
 struct AgentOptions {
   std::optional<std::filesystem::path> config_path;
+  std::optional<logging::LogLevel> log_level;
   bool show_help = false;
 };
 
