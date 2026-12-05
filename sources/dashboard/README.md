@@ -8,17 +8,28 @@ Vite · React 19 (+ React Compiler) · TypeScript · pnpm · Tailwind v4 · shad
 
 ## Develop
 
+The repository flake provides Node.js 24, pnpm, and Vite+ in the dashboard
+shell. From the repository root, enter it and switch to this component directory:
+
 ```bash
-vp install            # or: use pnpm directly
+nix develop .#dashboard
+cd sources/dashboard
+vp install
 pnpm run proto:gen    # once after clone, or after editing ../proto/**
 vp dev                # serves on :5173
 vp build              # outputs to dist/
 vp preview            # serve the built output for testing
 ```
 
+Without Nix, install Node.js 24, pnpm, and Vite+ (`vp`) yourself, then run the
+same commands from `sources/dashboard`.
+
 ## Deploy
 
-The dashboard builds to **standalone static files**. Host the `dist/` output anywhere; the user enters their server URL on the connection screen.
+The dashboard builds to **standalone static files**. Host the `dist/` output
+anywhere; the user enters their server URL on the connection screen. The
+[dashboard CI workflow](../../.github/workflows/dashboard_ci.yml) builds and
+deploys the `main` branch to GitHub Pages at `https://monvit.github.io/volta/`.
 
 ## How it talks to the server (live-only)
 
@@ -26,7 +37,14 @@ The dashboard builds to **standalone static files**. Host the `dist/` output any
 2. Open `WS /ws?agent_id={id}`, then `POST /api/agents/{id}/stream` to start streaming.
 3. The socket pushes binary protobuf `MetricBatch` frames, decoded with `@bufbuild/protobuf`.
 
-There is **no history/persistence** yet — the UI shows a rolling live tail only.
+The dashboard currently displays a rolling live stream only; it does not yet
+expose the server's historical metrics API.
+
+## CI
+
+The [dashboard CI workflow](../../.github/workflows/dashboard_ci.yml) installs
+dependencies, generates protobuf code, runs format/lint/type checks, builds the
+site, and deploys successful `main` branch builds to GitHub Pages.
 
 ## Layout
 

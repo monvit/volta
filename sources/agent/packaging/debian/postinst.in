@@ -1,0 +1,54 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+    # CPack can install files under a different prefix than CMake's configured
+    # prefix. Look up the installed paths from dpkg instead of assuming either.
+    volta_binary=$(dpkg-query --listfiles volta-agent | grep '/voltad$' | head -n 1 || true)
+    if [ -z "$volta_binary" ] || [ ! -x "$volta_binary" ]; then
+        echo "volta-agent: could not locate the installed voltad binary" >&2
+        exit 1
+    fi
+    ln -f "$volta_binary" "${volta_binary%/*}/volta"
+
+    # Create the service account/group from the package's sysusers definition.
+    sysusers_file=$(dpkg-query --listfiles volta-agent | grep '/sysusers.d/volta.conf$' | head -n 1 || true)
+    if command -v systemd-sysusers >/dev/null 2>&1 && [ -n "$sysusers_file" ]; then
+        systemd-sysusers "$sysusers_file"
+    else
+        if ! getent group volta >/dev/null 2>&1; then
+            addgroup --system volta
+        fi
+        if ! getent passwd volta >/dev/null 2>&1; then
+            adduser --system --ingroup volta --no-create-home \
+                --home /var/lib/volta --shell /usr/sbin/nologin volta
+        fi
+    fi
+
+    # Add the person who invoked sudo/pkexec to the control-socket group.
+    installer_user=${SUDO_USER:-}
+    if [ -z "$installer_user" ] && [ -n "${PKEXEC_UID:-}" ]; then
+        installer_user=$(getent passwd "$PKEXEC_UID" | cut -d: -f1 || true)
+    fi
+    if [ -n "$installer_user" ] && [ "$installer_user" != root ] &&
+       id "$installer_user" >/dev/null 2>&1; then
+        adduser "$installer_user" volta || \
+            echo "volta-agent: could not add $installer_user to the volta group" >&2
+    fi
+
+    if command -v deb-systemd-helper >/dev/null 2>&1; then
+        deb-systemd-helper unmask volta-agent.service >/dev/null || true
+        deb-systemd-helper update-state volta-agent.service >/dev/null || true
+    fi
+
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload || true
+    fi
+
+    # Restart only if already active; a fresh installation remains stopped.
+    if command -v deb-systemd-invoke >/dev/null 2>&1; then
+        deb-systemd-invoke try-restart volta-agent.service >/dev/null || true
+    fi
+fi
+
+exit 0
