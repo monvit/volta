@@ -42,11 +42,11 @@
           formatter = pkgs.nixfmt-tree;
 
           packages = {
-            volta-agent = pkgs.callPackage ./nix/packages/volta-agent.nix { inherit version; };
-            volta-server = pkgs.callPackage ./nix/packages/volta-server.nix { inherit version; };
-            volta-dashboard = pkgs.callPackage ./nix/packages/volta-dashboard.nix { inherit version; };
-            volta-migrate = pkgs.callPackage ./nix/packages/volta-migrate.nix {
-              volta-server = config.packages.volta-server;
+            agent = pkgs.callPackage ./nix/packages/volta-agent.nix { inherit version; };
+            server = pkgs.callPackage ./nix/packages/volta-server.nix { inherit version; };
+            dashboard = pkgs.callPackage ./nix/packages/volta-dashboard.nix { inherit version; };
+            migrate = pkgs.callPackage ./nix/packages/volta-migrate.nix {
+              volta-server = config.packages.server;
             };
             default = config.packages.stack;
           };

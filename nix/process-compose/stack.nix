@@ -31,7 +31,7 @@ in
     migrate = {
       command = pkgs.writeShellApplication {
         name = "volta-migrate-up";
-        runtimeInputs = [ config.packages.volta-migrate ];
+        runtimeInputs = [ config.packages.migrate ];
         text = ''
           volta-migrate up
         '';
@@ -46,7 +46,7 @@ in
         name = "volta-server-dev";
         runtimeInputs = [
           pkgs.coreutils
-          config.packages.volta-server
+          config.packages.server
         ];
         text = ''
           mkdir -p data/server
@@ -81,7 +81,7 @@ in
         name = "voltad-dev";
         runtimeInputs = [
           pkgs.coreutils
-          config.packages.volta-agent
+          config.packages.agent
         ];
         text = ''
           mkdir -p data/agent
@@ -94,7 +94,7 @@ in
     };
 
     dashboard = {
-      command = config.packages.volta-dashboard;
+      command = config.packages.dashboard;
       environment.PORT = "5173";
       depends_on.server.condition = "process_started";
       readiness_probe = {
