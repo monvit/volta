@@ -6,7 +6,10 @@ The Server is the central aggregation point of Volta. It accepts gRPC connection
 
 ## Development Setup
 
-Project uses Go modules for dependency management and Protocol Buffers / gRPC as the wire format for Agent ↔ Server communication.
+Project uses Go modules for dependency management and Protocol Buffers / gRPC
+as the wire format for Agent ↔ Server communication. The repository flake also
+provides a server development shell; from the repository root, run
+`nix develop .#server` and then work in `sources/server`.
 
 ### 1. Initial Requirements
 
@@ -213,10 +216,18 @@ curl -s "http://localhost:8080/api/agents/11111111-1111-1111-1111-111111111111/m
 - `GET /ws?agent_id={id}` — subscribe to a live stream of metric batches for the given agent.
 Only origins listed in `rest.origins` are allowed to call the REST API or open a WebSocket connection.
 
+## CI
+
+The [server CI workflow](../../.github/workflows/server_ci.yml) runs Go
+formatting, vet, build, and test checks when server or shared protocol sources
+change.
+
 ## FAQ
 
 **Q: Build fails with `cannot find package "github.com/monvit/volta/server/pb"`.**
-**A:** That package is generated, not committed. Run `make proto-go` from the repository root (with `protoc` and the Go protoc plugins installed) before building.
+**A:** That package is generated, not committed. From `sources/server`, run
+`make proto` (with `protoc` and the Go protoc plugins installed) before building.
+The `nix develop .#server` shell includes the protobuf compiler and Go plugins.
 
 **Q: The server exits immediately with `gRPC and REST ports cannot be same`.**
 **A:** Set distinct `grpc.port` and `rest.port` values via config file, environment variables, or flags.
