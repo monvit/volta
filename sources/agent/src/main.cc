@@ -1,18 +1,14 @@
-#include <filesystem>
+#include <atomic>
 #include <iostream>
 #include <string>
-#include <string_view>
 
+#include "cli/cli.h"
 #include "client/volta_collector_client.h"
 #include "collectors/collector.h"
 #include "config/config.h"
 #include "config/config_loader.h"
 #include "config/config_resolution.h"
-#include "control/control_command.h"
-#include "control/control_socket.h"
-#include "control/control_socket_path.h"
 #include "logger/logger_builder.h"
-#include "logger/stderr_logger.h"
 #include "scheduler.h"
 
 using namespace volta::agent;
@@ -30,94 +26,23 @@ void install_signal_handlers() {
   sigaction(SIGTERM, &sa, nullptr);
 }
 
-int SendControlCommand(const control::ControlCommand& command) {
-  try {
-    auto path =
-        control::ResolveControlSocketPath(control::ControlPathSide::kCli);
-    auto logger = std::make_unique<logging::StderrLogger>();
-    control::ControlSocket socket(path.string(),
-                                  control::ControlSocket::Role::kClient,
-                                  logger->WithName("ControlSocket"));
-    auto payload = control::Encode(command);
-    int err = 0;
-    if (!socket.Send(payload, &err)) {
-      std::cerr << "error: " << control::DescribeSendError(err) << "\n";
-      return 1;
-    }
-    std::cout << "Message " << payload << " sent\n";
-    return 0;
-  } catch (const std::exception& ex) {
-    std::cerr << "error: " << ex.what() << "\n";
-    return 1;
-  }
-}
-
-struct CliCommand {
-  std::string_view name;
-  int (*run)(int argc, const char* argv[]);
-};
-
-int RunExportStart(int argc, const char* argv[]) {
-  control::DumpStart command;
-  if (argc >= 4) command.path = std::filesystem::absolute(argv[3]);
-  return SendControlCommand(command);
-}
-
-int RunExportStop(int, const char**) {
-  return SendControlCommand(control::DumpEnd{});
-}
-
-int RunExport(int argc, const char* argv[]) {
-  if (argc < 3) {
-    std::cerr << "error: missing export command (expected start or stop)\n";
-    return 1;
-  }
-  static constexpr CliCommand kExport[] = {
-      {"start", RunExportStart},
-      {"stop", RunExportStop},
-  };
-  std::string_view name(argv[2]);
-  for (const auto& subcommand : kExport) {
-    if (name == subcommand.name) return subcommand.run(argc, argv);
-  }
-  std::cerr << "error: unknown export command '" << name
-            << "' (expected start or stop)\n";
-  return 1;
-}
-
-int cli_mode(int argc, const char* argv[]) {
-  if (argc < 2) {
-    std::cerr << "error: missing command (expected export)\n";
-    return 1;
-  }
-  static constexpr CliCommand kCommands[] = {
-      {"export", RunExport},
-  };
-  std::string_view name(argv[1]);
-  for (const auto& command : kCommands) {
-    if (name == command.name) return command.run(argc, argv);
-  }
-  std::cerr << "error: unknown command '" << name << "' (expected export)\n";
-  return 1;
-}
-
 int agent_mode(int argc, const char* const* argv) {
   config::Config default_config;
   auto logger = logging::BuildLogger(default_config);
 
-  auto cli = config::ParseCli(argc, argv);
-  if (!cli) {
+  auto cli_options = cli::ParseAgentOptions(argc, argv);
+  if (!cli_options) {
     logger->Log(LogLevel::ERROR_LEVEL, "Invalid arguments (try --help)");
     return 2;
   }
-  if (cli->show_help) {
-    config::PrintAgentHelp(argv[0]);
+  if (cli_options->show_help) {
+    cli::PrintAgentHelp(argv[0]);
     return 0;
   }
 
   config::ResolvedConfig resolved;
   try {
-    resolved = config::ResolveConfig(*cli);
+    resolved = config::ResolveConfig(cli_options->config_path);
   } catch (const config::ResolutionError& e) {
     logger->Log(LogLevel::ERROR_LEVEL, "{}", e.what());
     return 1;
@@ -126,6 +51,9 @@ int agent_mode(int argc, const char* const* argv) {
   install_signal_handlers();
   try {
     auto agent_config = config::ConfigLoader::LoadConfig(resolved.path);
+    if (cli_options->log_level) {
+      agent_config.log_level = *cli_options->log_level;
+    }
     logger = logging::BuildLogger(agent_config);
 
     if (resolved.source == config::ConfigSource::kBuiltinDefaults) {
@@ -144,22 +72,25 @@ int agent_mode(int argc, const char* const* argv) {
 
     std::shared_ptr<MetricsBuffer> buffer =
         std::make_shared<MetricsBuffer>(agent_config);
+    std::atomic<bool> server_connected = false;
     Scheduler scheduler(agent_config, std::move(active_collectors), buffer,
-                        logger->WithName("Scheduler"));
+                        server_connected, logger->WithName("Scheduler"));
 
     auto grpc_logger = logger->WithName("gRPC");
-    std::jthread grpc_thread(
-        [logger = std::move(grpc_logger), &agent_config, &buffer]() {
-          if (auto channel = client::Client::CreateChannel(
-                  agent_config.server_address + ":" +
-                  std::to_string(agent_config.server_port))) {
-            client::Client grpc_client(channel, agent_config, buffer,
-                                       logger->WithName("gRPC Client"));
-            grpc_client.Connect();
-          } else {
-            logger->Log(LogLevel::ERROR_LEVEL, "Failed to create gRPC channel");
-          }
-        });
+    std::jthread grpc_thread([logger = std::move(grpc_logger), &agent_config,
+                              &buffer, &server_connected]() {
+      if (auto channel = client::Client::CreateChannel(
+              agent_config.server_address + ":" +
+              std::to_string(agent_config.server_port))) {
+        server_connected.store(true);
+        client::Client grpc_client(channel, agent_config, buffer,
+                                   logger->WithName("gRPC Client"));
+        grpc_client.Connect();
+        server_connected.store(false);
+      } else {
+        logger->Log(LogLevel::ERROR_LEVEL, "Failed to create gRPC channel");
+      }
+    });
 
     scheduler.Run();
 
@@ -175,7 +106,7 @@ int main(int argc, const char* argv[]) {
   std::string program_name(argv[0]);
 
   if (program_name.ends_with("volta"))
-    return cli_mode(argc, argv);
+    return cli::RunVoltaCli(argc, argv);
   else if (program_name.ends_with("voltad"))
     return agent_mode(argc, argv);
   std::cerr << "This is a busy box style binary.\nLink it as \"volta\" or "

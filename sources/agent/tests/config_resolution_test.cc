@@ -9,6 +9,8 @@
 #include <optional>
 #include <string>
 
+#include "cli/cli.h"
+#include "collectors/collector.h"
 #include "config/config_loader.h"
 #include "gtest/gtest.h"
 
@@ -98,6 +100,31 @@ class ConfigResolutionTest : public ::testing::Test {
   std::optional<std::string> saved_env_;
 };
 
+TEST_F(ConfigResolutionTest, DefaultMetricsAreCollectorSupported) {
+  const auto defaults = ConfigLoader::LoadDefaultConfig();
+  EXPECT_EQ(defaults.requestedMetrics,
+            collectors::CollectorRegistry::Instance().SatisfiableMetrics());
+  EXPECT_FALSE(defaults.requestedMetrics.empty());
+}
+
+TEST_F(ConfigResolutionTest, SerializesAndReloadsDefaultConfig) {
+  const auto defaults = ConfigLoader::LoadDefaultConfig();
+  const auto path = WriteFile(tmp_.path(), "defaults.conf",
+                              ConfigLoader::SerializeConfig(defaults));
+  const auto reloaded = ConfigLoader::LoadConfig(path);
+
+  EXPECT_EQ(reloaded.collection_interval, defaults.collection_interval);
+  EXPECT_EQ(reloaded.server_address, defaults.server_address);
+  EXPECT_EQ(reloaded.server_port, defaults.server_port);
+  EXPECT_EQ(reloaded.requestedMetrics, defaults.requestedMetrics);
+  EXPECT_EQ(reloaded.buffered_time_window, defaults.buffered_time_window);
+  EXPECT_EQ(reloaded.log_level, defaults.log_level);
+  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+    EXPECT_EQ(CPU_ISSET(cpu, &reloaded.core_affinity),
+              CPU_ISSET(cpu, &defaults.core_affinity));
+  }
+}
+
 TEST_F(ConfigResolutionTest, LoadsLoggingOptions) {
   const auto config_path =
       WriteFile(tmp_.path(), "logging.conf", "log_level = \"debug\"\n");
@@ -106,27 +133,40 @@ TEST_F(ConfigResolutionTest, LoadsLoggingOptions) {
   EXPECT_EQ(loaded.log_level, logging::LogLevel::DEBUG_LEVEL);
 }
 
-TEST_F(ConfigResolutionTest, ParseCli) {
+TEST_F(ConfigResolutionTest, ParseAgentOptions) {
   const char* argv1[] = {"prog", "--config", "/a.conf"};
-  auto o1 = ParseCli(3, argv1);
+  auto o1 = cli::ParseAgentOptions(3, argv1);
   ASSERT_TRUE(o1.has_value());
-  EXPECT_EQ(*o1->config_flag, "/a.conf");
+  EXPECT_EQ(*o1->config_path, "/a.conf");
 
   const char* argv2[] = {"prog", "--config=/b.conf"};
-  auto o2 = ParseCli(2, argv2);
+  auto o2 = cli::ParseAgentOptions(2, argv2);
   ASSERT_TRUE(o2.has_value());
-  EXPECT_EQ(*o2->config_flag, "/b.conf");
+  EXPECT_EQ(*o2->config_path, "/b.conf");
 
   const char* argv3[] = {"prog", "--config"};
-  EXPECT_FALSE(ParseCli(2, argv3).has_value());
+  EXPECT_FALSE(cli::ParseAgentOptions(2, argv3).has_value());
 
   const char* argv4[] = {"prog", "--help"};
-  auto o4 = ParseCli(2, argv4);
+  auto o4 = cli::ParseAgentOptions(2, argv4);
   ASSERT_TRUE(o4.has_value());
   EXPECT_TRUE(o4->show_help);
 
   const char* argv5[] = {"prog", "--unknown"};
-  EXPECT_FALSE(ParseCli(2, argv5).has_value());
+  EXPECT_FALSE(cli::ParseAgentOptions(2, argv5).has_value());
+
+  const char* argv6[] = {"prog", "--log-level", "DEBUG"};
+  auto o6 = cli::ParseAgentOptions(3, argv6);
+  ASSERT_TRUE(o6.has_value());
+  EXPECT_EQ(o6->log_level, logging::LogLevel::DEBUG_LEVEL);
+
+  const char* argv7[] = {"prog", "--log-level=warn"};
+  auto o7 = cli::ParseAgentOptions(2, argv7);
+  ASSERT_TRUE(o7.has_value());
+  EXPECT_EQ(o7->log_level, logging::LogLevel::WARNING_LEVEL);
+
+  const char* argv8[] = {"prog", "--log-level", "invalid"};
+  EXPECT_FALSE(cli::ParseAgentOptions(3, argv8).has_value());
 }
 
 TEST_F(ConfigResolutionTest, ResolutionPrecedence) {
@@ -136,21 +176,19 @@ TEST_F(ConfigResolutionTest, ResolutionPrecedence) {
             "from=system\n");
   SetConfigEnv(env_file.string());
 
-  CliOptions cli;
-  cli.config_flag = cli_file;
-  auto resolved = ResolveConfig(cli, system_path_);
+  auto resolved = ResolveConfig(cli_file, system_path_);
   ASSERT_TRUE(resolved.path.has_value());
   EXPECT_EQ(*resolved.path, cli_file);
   EXPECT_EQ(resolved.source, ConfigSource::kCli);
 
   unsetenv(kConfigEnvVar);
-  resolved = ResolveConfig(CliOptions{}, system_path_);
+  resolved = ResolveConfig(std::nullopt, system_path_);
   ASSERT_TRUE(resolved.path.has_value());
   EXPECT_EQ(*resolved.path, system_path_);
   EXPECT_EQ(resolved.source, ConfigSource::kSystem);
 
   SetConfigEnv(env_file.string());
-  resolved = ResolveConfig(CliOptions{}, system_path_);
+  resolved = ResolveConfig(std::nullopt, system_path_);
   ASSERT_TRUE(resolved.path.has_value());
   EXPECT_EQ(*resolved.path, env_file);
   EXPECT_EQ(resolved.source, ConfigSource::kEnvironment);
@@ -160,16 +198,14 @@ TEST_F(ConfigResolutionTest, DefaultsWhenNothingPresent) {
   std::error_code ec;
   std::filesystem::remove(system_path_, ec);
 
-  auto resolved = ResolveConfig(CliOptions{}, system_path_);
+  auto resolved = ResolveConfig(std::nullopt, system_path_);
   EXPECT_FALSE(resolved.path.has_value());
   EXPECT_EQ(resolved.source, ConfigSource::kBuiltinDefaults);
 }
 
 TEST_F(ConfigResolutionTest, InvalidExplicitSourcesFail) {
-  CliOptions cli;
-  cli.config_flag = tmp_.path() / "missing.conf";
   try {
-    ResolveConfig(cli, system_path_);
+    ResolveConfig(tmp_.path() / "missing.conf", system_path_);
     FAIL();
   } catch (const ResolutionError& e) {
     EXPECT_EQ(e.errno_code, ENOENT);
@@ -177,7 +213,7 @@ TEST_F(ConfigResolutionTest, InvalidExplicitSourcesFail) {
 
   SetConfigEnv((tmp_.path() / "missing.conf").string());
   try {
-    ResolveConfig(CliOptions{}, system_path_);
+    ResolveConfig(std::nullopt, system_path_);
     FAIL();
   } catch (const ResolutionError& e) {
     EXPECT_EQ(e.errno_code, ENOENT);
@@ -185,7 +221,7 @@ TEST_F(ConfigResolutionTest, InvalidExplicitSourcesFail) {
 
   SetConfigEnv("");
   try {
-    ResolveConfig(CliOptions{}, system_path_);
+    ResolveConfig(std::nullopt, system_path_);
     FAIL();
   } catch (const ResolutionError& e) {
     EXPECT_EQ(e.errno_code, EINVAL);
@@ -202,9 +238,7 @@ TEST_F(ConfigResolutionTest, UnreadableExplicit) {
                                std::filesystem::perm_options::replace);
   RestoredPermissions restore{p, std::filesystem::perms::owner_all};
 
-  CliOptions cli;
-  cli.config_flag = p;
-  EXPECT_THROW(ResolveConfig(cli, system_path_), ResolutionError);
+  EXPECT_THROW(ResolveConfig(p, system_path_), ResolutionError);
 }
 
 TEST_F(ConfigResolutionTest, UnreadableSystemPathDoesNotFallback) {
@@ -218,16 +252,15 @@ TEST_F(ConfigResolutionTest, UnreadableSystemPathDoesNotFallback) {
                                std::filesystem::perm_options::replace);
   RestoredPermissions restore{p, std::filesystem::perms::owner_all};
 
-  EXPECT_THROW(ResolveConfig(CliOptions{}, system_path_), ResolutionError);
+  EXPECT_THROW(ResolveConfig(std::nullopt, system_path_), ResolutionError);
 }
 
 TEST_F(ConfigResolutionTest, RelativeConfigPath) {
   WriteFile(tmp_.path(), "rel.conf", "relative=yes\n");
   RestoredCurrentPath cwd(tmp_.path());
 
-  CliOptions cli;
-  cli.config_flag = std::filesystem::path("rel.conf");
-  auto resolved = ResolveConfig(cli, system_path_);
+  auto resolved =
+      ResolveConfig(std::filesystem::path("rel.conf"), system_path_);
   ASSERT_TRUE(resolved.path.has_value());
   EXPECT_EQ(*resolved.path, std::filesystem::path("rel.conf"));
   EXPECT_EQ(resolved.source, ConfigSource::kCli);
