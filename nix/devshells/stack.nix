@@ -1,17 +1,21 @@
-{ pkgs, config }:
+{
+  pkgs,
+  self',
+  config,
+}:
 pkgs.mkShell {
   inputsFrom = [
-    config.packages.volta-agent
-    config.packages.volta-server
-    config.packages.volta-dashboard
+    self'.packages.volta-agent
+    self'.packages.volta-server
+    self'.packages.volta-dashboard
     config.process-compose.stack.services.outputs.devShell
   ];
   packages = [
-    config.packages.stack
-    config.packages.volta-agent
-    config.packages.volta-server
-    config.packages.volta-dashboard
-    config.packages.volta-migrate
+    self'.packages.stack
+    self'.packages.volta-agent
+    self'.packages.volta-server
+    self'.packages.volta-dashboard
+    self'.packages.volta-migrate
     pkgs.curl
   ];
 }

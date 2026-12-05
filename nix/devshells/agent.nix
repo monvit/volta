@@ -1,6 +1,6 @@
-{ pkgs, packages }:
+{ pkgs, self' }:
 pkgs.mkShell {
-  inputsFrom = [ packages.volta-agent ];
+  inputsFrom = [ self'.packages.volta-agent ];
   packages = with pkgs; [
     gnumake
     git

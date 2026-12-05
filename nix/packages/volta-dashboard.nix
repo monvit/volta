@@ -1,11 +1,8 @@
 {
   pkgs,
-  inputs,
-  ...
+  version ? "unstable",
 }:
 let
-  rev = inputs.self.shortRev or null;
-  version = if builtins.isString rev then rev else "unstable";
   nodejs = pkgs.nodejs_24;
   pnpm = pkgs.pnpm;
   src = ../..;

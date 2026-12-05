@@ -1,12 +1,7 @@
 {
   pkgs,
-  inputs,
-  ...
+  version ? "unstable",
 }:
-let
-  rev = inputs.self.shortRev or null;
-  version = if builtins.isString rev then rev else "unstable";
-in
 pkgs.buildGoModule {
   pname = "volta-server";
   inherit version;

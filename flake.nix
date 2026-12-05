@@ -24,10 +24,14 @@
       perSystem =
         {
           pkgs,
+          self',
           config,
           system,
           ...
         }:
+        let
+          version = inputs.self.shortRev or "unstable";
+        in
         {
           _module.args.pkgs = import inputs.nixpkgs {
             inherit system;
@@ -38,9 +42,9 @@
           formatter = pkgs.nixfmt-tree;
 
           packages = {
-            volta-agent = pkgs.callPackage ./nix/packages/volta-agent.nix { inherit inputs; };
-            volta-server = pkgs.callPackage ./nix/packages/volta-server.nix { inherit inputs; };
-            volta-dashboard = pkgs.callPackage ./nix/packages/volta-dashboard.nix { inherit inputs; };
+            volta-agent = pkgs.callPackage ./nix/packages/volta-agent.nix { inherit version; };
+            volta-server = pkgs.callPackage ./nix/packages/volta-server.nix { inherit version; };
+            volta-dashboard = pkgs.callPackage ./nix/packages/volta-dashboard.nix { inherit version; };
             volta-migrate = pkgs.callPackage ./nix/packages/volta-migrate.nix {
               volta-server = config.packages.volta-server;
             };
@@ -48,19 +52,10 @@
           };
 
           devShells = {
-            agent = import ./nix/devshells/agent.nix {
-              inherit pkgs;
-              packages = config.packages;
-            };
-            server = import ./nix/devshells/server.nix {
-              inherit pkgs;
-              packages = config.packages;
-            };
-            dashboard = import ./nix/devshells/dashboard.nix {
-              inherit pkgs;
-              packages = config.packages;
-            };
-            stack = import ./nix/devshells/stack.nix { inherit pkgs config; };
+            agent = import ./nix/devshells/agent.nix { inherit pkgs self'; };
+            server = import ./nix/devshells/server.nix { inherit pkgs self'; };
+            dashboard = import ./nix/devshells/dashboard.nix { inherit pkgs self'; };
+            stack = import ./nix/devshells/stack.nix { inherit pkgs self' config; };
             default = config.devShells.stack;
           };
 
