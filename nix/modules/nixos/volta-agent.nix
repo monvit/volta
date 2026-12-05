@@ -7,7 +7,7 @@
 }:
 let
   cfg = config.services.volta-agent;
-  defaultPackage = flake.packages.${pkgs.stdenv.hostPlatform.system}.volta-agent;
+  defaultPackage = flake.packages.${pkgs.stdenv.hostPlatform.system}.agent;
 in
 {
   options.services.volta-agent = {

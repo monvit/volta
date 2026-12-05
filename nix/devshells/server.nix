@@ -1,6 +1,6 @@
 { pkgs, self' }:
 pkgs.mkShell {
-  inputsFrom = [ self'.packages.volta-server ];
+  inputsFrom = [ self'.packages.server ];
   packages = with pkgs; [
     curl
     jq
