@@ -183,3 +183,31 @@ export function formatDeviceId(device?: DeviceID) {
 export function seriesKey(type: MetricType, device?: DeviceID) {
   return `${type}::${formatDeviceId(device) ?? ""}`;
 }
+
+/** Device identifier in the same form as the database. */
+export function analysisDeviceId(device?: DeviceID) {
+  const d = device?.device;
+  switch (d?.case) {
+    case "cpu":
+      return d.value.coreIndex > 0
+        ? `cpu:s${d.value.socketIndex}-c${d.value.coreIndex}`
+        : `cpu:s${d.value.socketIndex}`;
+    case "gpu": {
+      const hex = (n: number, w: number) => n.toString(16).padStart(w, "0");
+      const g = d.value;
+      return `gpu:${hex(g.pciDomain, 4)}:${hex(g.pciBus, 2)}:${hex(g.pciDevice, 2)}.${g.pciFunction.toString(16)}`;
+    }
+    case "network":
+      return `net:ifindex${d.value.ifindex}`;
+    case "disk":
+      return `disk:${d.value.major}:${d.value.minor}`;
+    default:
+      return "system";
+  }
+}
+
+/** Series key used by the Analysis API: METRIC_TYPE_NAME@device_id. */
+export function analysisSeriesKey(type: MetricType, device?: DeviceID) {
+  const name = MetricType[type] ? `METRIC_TYPE_${MetricType[type]}` : "METRIC_TYPE_UNSPECIFIED";
+  return `${name}@${analysisDeviceId(device)}`;
+}

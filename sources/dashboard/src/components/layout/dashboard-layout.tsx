@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { AgentSelector } from "@/features/agents/agent-selector";
+import { AnalysisView } from "@/features/analysis/analysis-view";
 import { useMetricStream } from "@/features/metrics/use-metric-stream";
 import { cn } from "@/lib/utils";
 import { useSelectedAgentId } from "@/stores/agent-store";
@@ -22,6 +23,7 @@ import { useSidebarCollapsed, useUiActions, useView, type View } from "@/stores/
 const VIEW_TITLE: Record<View, string> = {
   dashboard: "Live Dashboard",
   detail: "Metric Detail",
+  analysis: "Analysis",
 };
 
 const STREAM_LABEL: Record<StreamStatus, string> = {
@@ -73,13 +75,22 @@ function Sidebar() {
 
       <nav className="flex flex-col gap-px p-2">
         <Button
-          variant={view === "dashboard" ? "secondary" : "ghost"}
+          variant={view === "dashboard" ? "secondary" : "outline"}
           size="sm"
           className={cn("justify-start", collapsed && "justify-center px-0")}
           onClick={() => setView("dashboard")}
         >
           <SquaresFourIcon className="size-4" />
           {!collapsed && <span>Dashboard</span>}
+        </Button>
+        <Button
+          variant={view === "analysis" ? "secondary" : "outline"}
+          size="sm"
+          className={cn("justify-start", collapsed && "justify-center px-0")}
+          onClick={() => setView("analysis")}
+        >
+          <ChartLineIcon className="size-4" />
+          {!collapsed && <span>Analysis</span>}
         </Button>
       </nav>
 
@@ -153,7 +164,13 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
             <ModeToggle />
           </div>
         </header>
-        <main className="flex-1 overflow-y-auto p-6">{children}</main>
+        <main className="flex-1 overflow-y-auto p-6">
+          {view === "analysis" ? (
+            <AnalysisView />
+          ) : (
+            children
+          )}
+        </main>
       </div>
     </div>
   );
