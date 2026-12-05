@@ -15,6 +15,44 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_L
     message(FATAL_ERROR "GCC 13+ required (found ${CMAKE_CXX_COMPILER_VERSION})")
 endif()
 
+# Apply Debian's recommended compiler/linker hardening flags when available.
+if(UNIX AND NOT APPLE)
+    set(_debian_cxxflags_result 1)
+    set(_debian_ldflags_result 1)
+    find_program(DPKG_BUILDFLAGS_EXECUTABLE dpkg-buildflags)
+    if(DPKG_BUILDFLAGS_EXECUTABLE)
+        execute_process(
+            COMMAND "${DPKG_BUILDFLAGS_EXECUTABLE}" --get CXXFLAGS
+            OUTPUT_VARIABLE _debian_cxxflags
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _debian_cxxflags_result
+        )
+        execute_process(
+            COMMAND "${DPKG_BUILDFLAGS_EXECUTABLE}" --get LDFLAGS
+            OUTPUT_VARIABLE _debian_ldflags
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _debian_ldflags_result
+        )
+    endif()
+
+    if(DPKG_BUILDFLAGS_EXECUTABLE AND
+       _debian_cxxflags_result EQUAL 0 AND _debian_ldflags_result EQUAL 0)
+        message(STATUS "Using dpkg-buildflags for compiler/linker hardening")
+    else()
+        message(STATUS "dpkg-buildflags unavailable; using baseline hardening flags")
+        set(_debian_cxxflags
+            "-O2 -D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wformat -Werror=format-security")
+        set(_debian_ldflags "-Wl,-z,relro -Wl,-z,now")
+    endif()
+
+    separate_arguments(_debian_cxxflags_list NATIVE_COMMAND "${_debian_cxxflags}")
+    separate_arguments(_debian_ldflags_list NATIVE_COMMAND "${_debian_ldflags}")
+    string(JOIN " " _debian_cxxflags_string ${_debian_cxxflags_list})
+    string(JOIN " " _debian_ldflags_string ${_debian_ldflags_list})
+    string(APPEND CMAKE_CXX_FLAGS " ${_debian_cxxflags_string}")
+    string(APPEND CMAKE_EXE_LINKER_FLAGS " ${_debian_ldflags_string}")
+endif()
+
 # --- Dependencies ---
 # Nix/vcpkg provides a protobuf config package, while Debian ships the
 # FindProtobuf module instead. Support both without changing imported targets.
@@ -257,15 +295,23 @@ if(NOT VOLTA_PACKAGE_DISTRO_TAG MATCHES "^[a-z0-9][a-z0-9.+]*$")
         "VOLTA_PACKAGE_DISTRO_TAG must contain lowercase letters, digits, dots, or plus signs (got '${VOLTA_PACKAGE_DISTRO_TAG}')")
 endif()
 
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/debian-control")
+
 set(CPACK_GENERATOR "DEB")
 set(CPACK_PACKAGE_NAME "volta-agent")
 set(CPACK_PACKAGE_VENDOR "Volta")
-set(CPACK_PACKAGE_CONTACT "Volta maintainers")
+set(CPACK_PACKAGE_CONTACT "Filip Wolinski-Nagorko <fil.wolinski@gmail.com>")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Volta system monitoring agent and CLI")
+set(CPACK_PACKAGE_DESCRIPTION
+    "Volta collects system and hardware metrics and sends them to a configured Volta server.")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/monvit/volta")
 set(CPACK_PACKAGE_VERSION "${VOLTA_PACKAGE_VERSION}")
 set(CPACK_DEBIAN_PACKAGE_RELEASE "1~${VOLTA_PACKAGE_DISTRO_TAG}")
+set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "${CPACK_PACKAGE_HOMEPAGE_URL}")
+set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "${CPACK_PACKAGE_DESCRIPTION}")
 set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
-set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Volta maintainers")
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${CPACK_PACKAGE_CONTACT}")
+set(CPACK_STRIP_FILES ON)
 set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
 set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
@@ -279,7 +325,6 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(armv7l|armv7)$")
 endif()
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "systemd, adduser")
-file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/debian-control")
 foreach(script IN ITEMS postinst prerm postrm)
     configure_file(packaging/debian/${script}.in
                    "${CMAKE_CURRENT_BINARY_DIR}/debian-control/${script}" @ONLY)
