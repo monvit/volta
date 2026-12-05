@@ -10,17 +10,6 @@ in
 {
   imports = [ inputs.services-flake.processComposeModules.default ];
 
-  cli.preHook = ''
-    dir=$PWD
-    while [ "$dir" != / ]; do
-      if [ -f "$dir/flake.nix" ] && [ -d "$dir/sources" ]; then
-        cd "$dir" || exit
-        break
-      fi
-      dir=$(dirname "$dir")
-    done
-  '';
-
   cli.options = {
     no-server = false;
     port = 8081;
