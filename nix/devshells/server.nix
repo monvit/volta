@@ -1,10 +1,7 @@
-{ pkgs }:
+{ pkgs, packages }:
 pkgs.mkShell {
+  inputsFrom = [ packages.volta-server ];
   packages = with pkgs; [
-    go
-    protobuf
-    protoc-gen-go
-    protoc-gen-go-grpc
     curl
     jq
     gnumake

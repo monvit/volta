@@ -1,4 +1,4 @@
-{ pkgs, perSystem, ... }:
+{ pkgs, volta-server }:
 pkgs.runCommand "volta-migrate"
   {
     meta = {
@@ -8,5 +8,5 @@ pkgs.runCommand "volta-migrate"
   }
   ''
     mkdir -p $out/bin
-    ln -s ${perSystem.self.volta-server}/bin/volta-migrate $out/bin/volta-migrate
+    ln -s ${volta-server}/bin/volta-migrate $out/bin/volta-migrate
   ''

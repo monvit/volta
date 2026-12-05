@@ -1,26 +1,17 @@
-{ pkgs, perSystem }:
-let
-  postgres = pkgs.postgresql_17.withPackages (ps: [ ps.timescaledb ]);
-in
+{ pkgs, config }:
 pkgs.mkShell {
   inputsFrom = [
-    perSystem.self.volta-agent
-    perSystem.self.volta-server
-    perSystem.self.volta-dashboard
+    config.packages.volta-agent
+    config.packages.volta-server
+    config.packages.volta-dashboard
+    config.process-compose.stack.services.outputs.devShell
   ];
-
   packages = [
-    pkgs.process-compose
-    postgres
-    perSystem.self.volta-agent
-    perSystem.self.volta-server
-    perSystem.self.volta-dashboard
-    perSystem.self.volta-migrate
+    config.packages.stack
+    config.packages.volta-agent
+    config.packages.volta-server
+    config.packages.volta-dashboard
+    config.packages.volta-migrate
     pkgs.curl
   ];
-
-  shellHook = ''
-    mkdir -p .data/postgres .data/server .data/agent
-    echo "Start the stack with: process-compose up -f nix/devshells/process-compose.yaml -p 8081"
-  '';
 }
