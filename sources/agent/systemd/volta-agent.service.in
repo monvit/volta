@@ -3,6 +3,8 @@ Description=Volta system monitoring agent
 Documentation=https://github.com/monvit/volta
 After=network-online.target modprobe@nvidia.service
 Wants=network-online.target modprobe@nvidia.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=exec
