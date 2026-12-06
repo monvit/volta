@@ -190,6 +190,7 @@ curl -s "http://localhost:8080/api/agents/11111111-1111-1111-1111-111111111111/m
 - `metrics` — TimescaleDB hypertable partitioned by `ts` into 1-day chunks.
 - Columns: `ts` (TIMESTAMPTZ), `agent_id` (UUID), `metric_type` (SMALLINT), `device_id` (TEXT, nullable), `value` (DOUBLE PRECISION).
 - Index: `(agent_id, metric_type, device_id, ts DESC)`.
+- Columnstore: chunks older than 1 day are compressed (`segmentby` `agent_id, metric_type, device_id`, `orderby` `ts DESC`). The chunk still being written stays a heap. Requires TimescaleDB 2.18 or newer.
 - Retention policy: `db.retention_days` (default 30 days).
 - Writes are buffered and flushed every second or every 5000 rows; the buffer is flushed on graceful shutdown.
 
