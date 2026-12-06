@@ -1,8 +1,20 @@
+import type uPlot from "uplot";
 import { formatClockTime } from "@/lib/format";
 
 const TOOLTIP_SHIFT = 10;
 
-export function chartTooltipPlugin(formatValue: (value: number) => string): uPlot.Plugin {
+export interface ChartTooltipSeries {
+  /** Index in `uPlot.data` (1 = first Y series). */
+  seriesIdx: number;
+  label: string;
+  color: string;
+  formatValue?: (value: number) => string;
+}
+
+export function chartTooltipPlugin(
+  formatValue: (value: number) => string,
+  seriesMeta?: ChartTooltipSeries[],
+): uPlot.Plugin {
   let tooltip: HTMLDivElement | null = null;
   let overLeft = 0;
   let overTop = 0;
@@ -15,14 +27,29 @@ export function chartTooltipPlugin(formatValue: (value: number) => string): uPlo
     if (!tooltip) return;
 
     const tsSec = u.data[0][idx] as number;
-    const val = u.data[1][idx] as number | null | undefined;
+    const topSeriesIdx = seriesMeta?.[0]?.seriesIdx ?? 1;
+    const val = u.data[topSeriesIdx]?.[idx] as number | null | undefined;
     const top = val == null ? (u.cursor.top ?? 0) : u.valToPos(val, "y");
     const left = u.valToPos(tsSec, "x");
 
-    tooltip.innerHTML = [
+    const rows: string[] = [
       `<div style="color:var(--muted-foreground)">${formatClockTime(tsSec * 1000)}</div>`,
-      `<div style="font-weight:500">${val == null ? "—" : formatValue(val)}</div>`,
-    ].join("");
+    ];
+
+    if (seriesMeta && seriesMeta.length > 0) {
+      for (const meta of seriesMeta) {
+        const y = u.data[meta.seriesIdx]?.[idx] as number | null | undefined;
+        const fmt = meta.formatValue ?? formatValue;
+        const dot = `<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${meta.color};margin-right:5px;vertical-align:middle"></span>`;
+        rows.push(
+          `<div style="font-weight:500">${dot}${meta.label}: ${y == null ? "—" : fmt(y)}</div>`,
+        );
+      }
+    } else {
+      rows.push(`<div style="font-weight:500">${val == null ? "—" : formatValue(val)}</div>`);
+    }
+
+    tooltip.innerHTML = rows.join("");
     tooltip.style.display = "block";
 
     const x = overLeft + left;
@@ -52,7 +79,7 @@ export function chartTooltipPlugin(formatValue: (value: number) => string): uPlo
             padding: "4px 8px",
             borderRadius: "6px",
             fontSize: "12px",
-            lineHeight: "1.4",
+            lineHeight: "1.5",
             border: "1px solid var(--border)",
             background: "var(--popover)",
             color: "var(--popover-foreground)",

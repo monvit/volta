@@ -12,6 +12,10 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AnalysisPanel } from "@/features/analysis/analysis-panel";
+import {
+  DEFAULT_DETAIL_CHART_FILTERS,
+  DetailChartFilters,
+} from "@/features/metrics/detail-chart-filters";
 import { LiveChart } from "@/features/metrics/live-chart";
 import { toDatetimeLocalValue, fromDatetimeLocalValue } from "@/lib/compare";
 import { CATEGORIES, formatMetricValue } from "@/lib/metrics";
@@ -49,6 +53,7 @@ export function DetailPage() {
   const baseUrl = useBaseUrl();
   const agentId = useSelectedAgentId();
 
+  const [chartFilters, setChartFilters] = useState(DEFAULT_DETAIL_CHART_FILTERS);
   const [mode, setMode] = useState<DetailMode>("live");
   const [historyTimes, setHistoryTimes] = useState<number[]>([]);
   const [historyValues, setHistoryValues] = useState<number[]>([]);
@@ -271,33 +276,35 @@ export function DetailPage() {
       )}
 
       <Card className="gap-0 p-0">
-        <div className="flex flex-wrap items-center justify-end gap-2 border-b border-border px-3 py-2">
-          {showInitialHistoryLoad && (
-            <span className="text-[10px] text-muted-foreground">Loading history…</span>
-          )}
-          {mode === "history" && historyLoading && historyReady && (
-            <ArrowsClockwiseIcon
-              className="size-3 animate-spin text-muted-foreground"
-              aria-hidden
-            />
-          )}
-        </div>
-        <div className="p-3">
-          {showHistoryChart ? (
-            <LiveChart
-              series={series}
-              height={320}
-              times={mode === "history" ? historyTimes : undefined}
-              values={mode === "history" ? historyValues : undefined}
-            />
-          ) : showHistoryEmpty ? (
-            <div className="flex h-[320px] items-center justify-center text-xs text-muted-foreground">
-              No data in this range
-            </div>
-          ) : (
-            <div className="h-[320px]" />
-          )}
-        </div>
+        <DetailChartFilters
+          value={chartFilters}
+          onChange={setChartFilters}
+          trailing={
+            showInitialHistoryLoad ? (
+              <span className="text-[10px] text-muted-foreground">Loading history…</span>
+            ) : mode === "history" && historyLoading && historyReady ? (
+              <ArrowsClockwiseIcon
+                className="size-3 animate-spin text-muted-foreground"
+                aria-hidden
+              />
+            ) : null
+          }
+        />
+        {showHistoryChart ? (
+          <LiveChart
+            series={series}
+            height={320}
+            times={mode === "history" ? historyTimes : undefined}
+            values={mode === "history" ? historyValues : undefined}
+            filters={chartFilters}
+          />
+        ) : showHistoryEmpty ? (
+          <div className="flex h-[320px] items-center justify-center text-xs text-muted-foreground">
+            No data in this range
+          </div>
+        ) : (
+          <div className="h-[320px]" />
+        )}
       </Card>
 
       <div className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-3">
