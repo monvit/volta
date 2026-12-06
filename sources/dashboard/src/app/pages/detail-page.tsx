@@ -6,12 +6,14 @@ import {
   PulseIcon,
 } from "@phosphor-icons/react";
 import { fetchAgentMetrics, MetricsUnavailableError } from "@/api/client";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AnalysisPanel } from "@/features/analysis/analysis-panel";
 import { LiveChart } from "@/features/metrics/live-chart";
+import { toDatetimeLocalValue, fromDatetimeLocalValue } from "@/lib/compare";
 import { CATEGORIES, formatMetricValue } from "@/lib/metrics";
 import { computeStats } from "@/lib/stats";
 import { useSelectedAgentId } from "@/stores/agent-store";
@@ -29,17 +31,6 @@ const RANGE_PRESETS = [
 ] as const;
 
 const METRICS_LIMIT = 50_000;
-
-function toDatetimeLocalValue(ms: number) {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function fromDatetimeLocalValue(local: string) {
-  const ms = new Date(local).getTime();
-  return Number.isFinite(ms) ? ms : Number.NaN;
-}
 
 function pointMatchesDevice(deviceId: string | null | undefined, seriesDeviceId: string) {
   const id = deviceId ?? "";
@@ -263,16 +254,20 @@ export function DetailPage() {
       )}
 
       {historyDbDisabled && mode === "history" && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
-          <span>Historical database is not enabled on this server</span>
-          <Button type="button" size="xs" variant="outline" onClick={() => setMode("live")}>
-            Switch to Live
-          </Button>
-        </div>
+        <Alert variant="warning">
+          <AlertDescription>Historical database is not enabled on this server</AlertDescription>
+          <AlertAction>
+            <Button type="button" size="xs" variant="outline" onClick={() => setMode("live")}>
+              Switch to Live
+            </Button>
+          </AlertAction>
+        </Alert>
       )}
 
       {historyError && mode === "history" && !historyDbDisabled && (
-        <div className="bg-destructive/10 px-3 py-2 text-xs text-destructive">{historyError}</div>
+        <Alert variant="destructive">
+          <AlertDescription>{historyError}</AlertDescription>
+        </Alert>
       )}
 
       <Card className="gap-0 p-0">

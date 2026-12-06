@@ -3,11 +3,19 @@ import { ArrowsLeftRightIcon, DatabaseIcon, UsersIcon } from "@phosphor-icons/re
 import { fetchAgentMetrics, MetricsUnavailableError } from "@/api/client";
 import { ComparisonChart } from "@/components/charts/comparison-chart";
 import { ComparisonSummaryTable } from "@/components/charts/comparison-summary-table";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   alignOnX,
   buildSeriesSummaries,
@@ -21,7 +29,6 @@ import {
   type RawPoint,
 } from "@/lib/compare";
 import { formatMetricValue, getMetricMeta } from "@/lib/metrics";
-import { cn } from "@/lib/utils";
 import { MetricType } from "@/proto/gen/types/metric_pb";
 import { useAgents, useSelectedAgentId } from "@/stores/agent-store";
 import { useBaseUrl } from "@/stores/connection-store";
@@ -121,6 +128,18 @@ export function ComparePage() {
     for (const s of Object.values(liveSeries)) types.add(s.type);
     return [...types].sort((a, b) => a - b);
   }, [liveSeries]);
+
+  const metricItems = useMemo(
+    () =>
+      metricOptions.map((type) => {
+        const meta = getMetricMeta(type as MetricType);
+        return {
+          value: type,
+          label: `${meta.category.toUpperCase()} · ${meta.label}`,
+        };
+      }),
+    [metricOptions],
+  );
 
   const formatValue = useCallback(
     (v: number) => {
@@ -403,39 +422,52 @@ export function ComparePage() {
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="compare-metric">Metric</Label>
-            <select
-              id="compare-metric"
-              className="h-8 w-full min-w-0 rounded-none border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50"
+            <Select
               value={metricType}
-              onChange={(e) => setMetricType(Number(e.target.value) as MetricType)}
+              items={metricItems}
+              onValueChange={(value) => {
+                if (value != null) setMetricType(value);
+              }}
             >
-              {metricOptions.map((type) => {
-                const meta = getMetricMeta(type as MetricType);
-                return (
-                  <option key={type} value={type}>
-                    {meta.category.toUpperCase()} · {meta.label}
-                  </option>
-                );
-              })}
-            </select>
+              <SelectTrigger id="compare-metric">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {metricItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           {mode === "time-shift" && (
             <div className="flex flex-col gap-1.5 sm:col-span-2">
               <Label htmlFor="compare-agent">Agent</Label>
-              <select
-                id="compare-agent"
-                className="h-8 w-full min-w-0 rounded-none border border-input bg-transparent px-2 font-mono text-xs outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50"
+              <Select
                 value={agentId}
-                onChange={(e) => setAgentId(e.target.value)}
+                items={
+                  agents.length === 0
+                    ? [{ value: "", label: "No agents" }]
+                    : agents.map((agent) => ({ value: agent.id, label: agent.id }))
+                }
+                onValueChange={(value) => {
+                  if (value != null) setAgentId(value);
+                }}
               >
-                {agents.length === 0 && <option value="">No agents</option>}
-                {agents.map((agent) => (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.id}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger id="compare-agent" className="font-mono">
+                  <SelectValue placeholder="No agents" />
+                </SelectTrigger>
+                <SelectContent>
+                  {agents.length === 0 && <SelectItem value="">No agents</SelectItem>}
+                  {agents.map((agent) => (
+                    <SelectItem key={agent.id} value={agent.id} className="font-mono">
+                      {agent.id}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           )}
         </div>
@@ -455,10 +487,10 @@ export function ComparePage() {
             </div>
 
             <div className="grid gap-4 lg:grid-cols-2">
-              <fieldset className="flex flex-col gap-2 border border-border p-3">
-                <legend className="px-1 text-[10px] tracking-wide text-muted-foreground uppercase">
+              <Card size="sm" className="gap-2 px-(--card-spacing)">
+                <p className="text-[10px] tracking-wide text-muted-foreground uppercase">
                   Window A (Baseline)
-                </legend>
+                </p>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="flex flex-col gap-1">
                     <Label className="text-[10px]">From</Label>
@@ -479,11 +511,11 @@ export function ComparePage() {
                     />
                   </div>
                 </div>
-              </fieldset>
-              <fieldset className="flex flex-col gap-2 border border-border p-3">
-                <legend className="px-1 text-[10px] tracking-wide text-muted-foreground uppercase">
+              </Card>
+              <Card size="sm" className="gap-2 px-(--card-spacing)">
+                <p className="text-[10px] tracking-wide text-muted-foreground uppercase">
                   Window B (Comparison)
-                </legend>
+                </p>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="flex flex-col gap-1">
                     <Label className="text-[10px]">From</Label>
@@ -504,7 +536,7 @@ export function ComparePage() {
                     />
                   </div>
                 </div>
-              </fieldset>
+              </Card>
             </div>
 
             <Button size="sm" disabled={loading} onClick={loadTimeShiftHistory}>
@@ -523,19 +555,16 @@ export function ComparePage() {
                 {agents.map((a) => {
                   const selected = multiAgents.includes(a.id);
                   return (
-                    <button
+                    <Button
                       key={a.id}
                       type="button"
+                      size="xs"
+                      variant={selected ? "secondary" : "outline"}
                       onClick={() => toggleMultiAgent(a.id)}
-                      className={cn(
-                        "border px-2 py-1 font-mono text-xs transition-colors",
-                        selected
-                          ? "border-primary bg-primary/10 text-foreground"
-                          : "border-border text-muted-foreground hover:bg-muted/50",
-                      )}
+                      className="font-mono"
                     >
                       {a.id}
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -594,15 +623,17 @@ export function ComparePage() {
       </Card>
 
       {dbNotice && (
-        <p className="border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
-          {dbNotice} Use “Compare live buffer halves” for a live-only demo.
-        </p>
+        <Alert variant="warning">
+          <AlertDescription>
+            {dbNotice} Use “Compare live buffer halves” for a live-only demo.
+          </AlertDescription>
+        </Alert>
       )}
       {liveNotice && <p className="text-xs text-muted-foreground">{liveNotice}</p>}
       {error && (
-        <p className="border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {error}
-        </p>
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
       )}
 
       <Card className="gap-4 p-4">
