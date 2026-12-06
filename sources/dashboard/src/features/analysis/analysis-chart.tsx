@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef } from "react";
 import uPlot from "uplot";
-import { useChartChromeColors } from "@/components/charts/detailed-chart";
+import { useChartChromeColors } from "@/components/charts/chart-chrome";
 import { useMeasuredWidth } from "@/hooks/use-measured-width";
 import type { MovingAverageSeries, Rollup } from "@/lib/analysis";
 import { formatClockTime } from "@/lib/format";

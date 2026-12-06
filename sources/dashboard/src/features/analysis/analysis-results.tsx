@@ -1,6 +1,16 @@
 import { ChartLineIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { AnalysisChart } from "@/features/analysis/analysis-chart";
 import { CorrelationChart } from "@/features/analysis/correlation-chart";
 import {
@@ -15,6 +25,7 @@ import {
 } from "@/lib/analysis";
 import { formatNumber } from "@/lib/format";
 import { CATEGORIES } from "@/lib/metrics";
+import { cn } from "@/lib/utils";
 
 interface AnalysisResultsProps {
   result: AnalysisResult;
@@ -25,6 +36,9 @@ interface AnalysisResultsProps {
 }
 
 const MAX_ANOMALY_ROWS = 200;
+
+const anomalyHeadClass =
+  "sticky top-0 z-10 h-auto bg-muted/80 px-3 py-2 text-[10px] tracking-wide text-muted-foreground uppercase backdrop-blur-xs";
 
 function latestMovingAverage(series?: MovingAverageSeries) {
   if (!series?.points.length) return undefined;
@@ -68,10 +82,7 @@ export function AnalysisResults({
             {result.anomalies.length} {result.anomalies.length === 1 ? "anomaly" : "anomalies"}
           </Badge>
           {result.warnings.length > 0 && (
-            <Badge
-              variant="outline"
-              className="border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
-            >
+            <Badge variant="warning">
               {result.warnings.length} {result.warnings.length === 1 ? "warning" : "warnings"}
             </Badge>
           )}
@@ -82,19 +93,19 @@ export function AnalysisResults({
       </div>
 
       {result.warnings.length > 0 && (
-        <div className="flex flex-col gap-1.5 border border-amber-500/30 bg-amber-500/5 px-3 py-2.5 text-xs">
-          <div className="flex items-center gap-1.5 font-medium text-amber-600 dark:text-amber-400">
-            <WarningCircleIcon className="size-4 shrink-0" />
-            <span>Warnings</span>
-          </div>
-          <ul className="flex flex-col gap-1 pl-5 text-muted-foreground">
-            {result.warnings.map((warning) => (
-              <li key={warning} className="list-disc">
-                {warning}
-              </li>
-            ))}
-          </ul>
-        </div>
+        <Alert variant="warning">
+          <WarningCircleIcon />
+          <AlertTitle>Warnings</AlertTitle>
+          <AlertDescription>
+            <ul className="flex flex-col gap-1 pl-4">
+              {result.warnings.map((warning) => (
+                <li key={warning} className="list-disc">
+                  {warning}
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
       )}
 
       {result.series.length > 0 && (
@@ -117,7 +128,7 @@ export function AnalysisResults({
               const latestMa = latestMovingAverage(ma);
 
               return (
-                <div key={key} className="flex flex-col gap-3 border border-border p-3.5">
+                <Card key={key} size="sm" className="gap-3 px-(--card-spacing)">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       {Icon && <Icon className="size-4 text-muted-foreground" />}
@@ -151,7 +162,7 @@ export function AnalysisResults({
                     movingAverage={ma}
                     formatValue={display.formatValue}
                   />
-                </div>
+                </Card>
               );
             })}
           </div>
@@ -172,10 +183,7 @@ export function AnalysisResults({
               const interceptSign = reg && reg.intercept < 0 ? "−" : "+";
 
               return (
-                <div
-                  key={`${corr.x}-${corr.y}`}
-                  className="flex flex-col gap-3 border border-border p-3.5"
-                >
+                <Card key={`${corr.x}-${corr.y}`} size="sm" className="gap-3 px-(--card-spacing)">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-heading text-sm font-medium">
@@ -219,7 +227,7 @@ export function AnalysisResults({
                       Bucket data is unavailable for this correlation.
                     </p>
                   )}
-                </div>
+                </Card>
               );
             })}
           </div>
@@ -229,9 +237,9 @@ export function AnalysisResults({
       {result.correlations.length === 0 && (
         <div className="flex flex-col gap-2.5">
           <SectionHeading title="Correlation & regression" />
-          <p className="border border-border px-3 py-2.5 text-muted-foreground">
+          <Card size="sm" className="px-(--card-spacing) text-muted-foreground">
             No correlation available. Select two series and check the warnings for details.
-          </p>
+          </Card>
         </div>
       )}
 
@@ -244,42 +252,43 @@ export function AnalysisResults({
         </div>
 
         {result.anomalies.length === 0 ? (
-          <p className="border border-border px-3 py-2.5 text-muted-foreground">
+          <Card size="sm" className="px-(--card-spacing) text-muted-foreground">
             No samples exceeded {formatNumber(sigma, 1)}σ in the selected window.
-          </p>
+          </Card>
         ) : (
           <div className="max-h-72 overflow-auto border border-border">
-            <table className="w-full border-collapse text-left text-xs tabular-nums">
-              <thead className="sticky top-0 bg-muted/80 text-[10px] tracking-wide text-muted-foreground uppercase backdrop-blur-xs">
-                <tr className="border-b border-border">
-                  <th className="px-3 py-2 font-medium">Time</th>
-                  <th className="px-3 py-2 font-medium">Series</th>
-                  <th className="px-3 py-2 font-medium text-right">Value</th>
-                  <th className="px-3 py-2 font-medium text-right">Deviation</th>
-                </tr>
-              </thead>
-              <tbody>
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className={anomalyHeadClass}>Time</TableHead>
+                  <TableHead className={anomalyHeadClass}>Series</TableHead>
+                  <TableHead className={cn(anomalyHeadClass, "text-right")}>Value</TableHead>
+                  <TableHead className={cn(anomalyHeadClass, "text-right")}>Deviation</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {visibleAnomalies.map((anomaly, index) => {
                   const seriesKey = `${anomaly.metric_type}@${anomaly.device_id}`;
                   const display = describeAnalysisSeries(anomaly.metric_type, anomaly.device_id);
                   return (
-                    <tr
-                      key={`${seriesKey}-${anomaly.timestamp_ns}-${index}`}
-                      className="border-b border-border last:border-b-0"
-                    >
-                      <td className="px-3 py-2 text-muted-foreground">
+                    <TableRow key={`${seriesKey}-${anomaly.timestamp_ns}-${index}`}>
+                      <TableCell className="px-3 py-2 whitespace-normal text-muted-foreground">
                         {formatTimestampNs(anomaly.timestamp_ns)}
-                      </td>
-                      <td className="px-3 py-2 font-medium">{formatAnalysisKeyLabel(seriesKey)}</td>
-                      <td className="px-3 py-2 text-right">{display.formatValue(anomaly.value)}</td>
-                      <td className="px-3 py-2 text-right">
+                      </TableCell>
+                      <TableCell className="px-3 py-2 font-medium whitespace-normal">
+                        {formatAnalysisKeyLabel(seriesKey)}
+                      </TableCell>
+                      <TableCell className="px-3 py-2 text-right whitespace-normal">
+                        {display.formatValue(anomaly.value)}
+                      </TableCell>
+                      <TableCell className="px-3 py-2 text-right whitespace-normal">
                         <Badge variant="destructive">{formatNumber(anomaly.z_score, 2)}σ</Badge>
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   );
                 })}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
             {hiddenAnomalies > 0 && (
               <div className="border-t border-border bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
                 Showing first {MAX_ANOMALY_ROWS} of {result.anomalies.length} anomalies.
