@@ -1,0 +1,159 @@
+name: Agent Debian Packages
+
+on:
+  push:
+    branches: [ "main", "devel" ]
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'nix/packages/build-agent-deb/**'
+      - 'nix/packages/build-agent-ubuntu/**'
+      - 'scripts/build-agent-deb.sh'
+      - 'scripts/build-agent-ubuntu.sh'
+      - 'sources/agent/**'
+      - 'sources/proto/**'
+      - '.github/ci/systemd-smoke.Dockerfile'
+      - '.github/workflows/agent_packages.yml'
+  pull_request:
+    branches: [ "main", "devel" ]
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'nix/packages/build-agent-deb/**'
+      - 'nix/packages/build-agent-ubuntu/**'
+      - 'scripts/build-agent-deb.sh'
+      - 'scripts/build-agent-ubuntu.sh'
+      - 'sources/agent/**'
+      - 'sources/proto/**'
+      - '.github/ci/systemd-smoke.Dockerfile'
+      - '.github/workflows/agent_packages.yml'
+
+jobs:
+  build-and-smoke-test:
+    name: Build and install on ${{ matrix.distro }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian
+            base_image: debian:trixie-slim
+            build_script: scripts/build-agent-deb.sh
+            output_dir: sources/agent/build
+          - distro: ubuntu
+            base_image: ubuntu:26.04
+            build_script: scripts/build-agent-ubuntu.sh
+            output_dir: sources/agent/build-ubuntu-26.04
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build .deb
+        run: bash ${{ matrix.build_script }} ${{ matrix.output_dir }}
+
+      - name: Locate package
+        id: package
+        shell: bash
+        run: |
+          package=$(find "${{ matrix.output_dir }}" -maxdepth 1 -type f -name '*.deb' -print -quit)
+          if [[ -z "$package" ]]; then
+            echo "No .deb found in ${{ matrix.output_dir }}" >&2
+            exit 1
+          fi
+          echo "path=$package" >> "$GITHUB_OUTPUT"
+          echo "Built $package"
+
+      - name: Build systemd smoke-test image
+        run: |
+          docker build \
+            --build-arg BASE_IMAGE="${{ matrix.base_image }}" \
+            --file .github/ci/systemd-smoke.Dockerfile \
+            --tag volta-agent-systemd-smoke:${{ matrix.distro }} \
+            .
+
+      - name: Start systemd container
+        run: |
+          docker run --detach \
+            --name volta-agent-systemd-smoke \
+            --privileged \
+            --cgroupns=host \
+            --tmpfs /run \
+            --tmpfs /run/lock \
+            --volume /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            volta-agent-systemd-smoke:${{ matrix.distro }}
+
+          attempts_remaining=30
+          until docker exec volta-agent-systemd-smoke systemctl show --property=Version --value >/dev/null 2>&1; do
+            attempts_remaining=$((attempts_remaining - 1))
+            if [[ "$attempts_remaining" -eq 0 ]]; then
+              docker logs volta-agent-systemd-smoke
+              echo "systemd did not become available in the smoke-test container" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+
+      - name: Install package and verify paths and systemd unit
+        run: |
+          docker cp "${{ steps.package.outputs.path }}" volta-agent-systemd-smoke:/root/volta-agent.deb
+          docker exec volta-agent-systemd-smoke bash -euo pipefail -c '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            cd /root
+            apt-get install -y --no-install-recommends ./volta-agent.deb
+            systemctl daemon-reload
+
+            while IFS= read -r path; do
+              if [[ ! -e "$path" && ! -L "$path" ]]; then
+                echo "Package path is missing: $path" >&2
+                exit 1
+              fi
+            done < <(dpkg-query --listfiles volta-agent)
+
+            binary=$(dpkg-query --listfiles volta-agent | grep "/voltad$" | head -n 1)
+            bindir=${binary%/*}
+            test -x "$bindir/voltad"
+            test -x "$bindir/volta"
+            test -L "$bindir/volta"
+            test "$(readlink -f "$bindir/volta")" = "$(readlink -f "$bindir/voltad")"
+
+            unit=$(dpkg-query --listfiles volta-agent | grep "/systemd/system/volta-agent\\.service$" | head -n 1)
+            test -f "$unit"
+            test "$(systemctl show --property=LoadState --value volta-agent.service)" = loaded
+            systemctl cat volta-agent.service
+          '
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-package-${{ matrix.distro }}
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish packages to GitHub Releases
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build-and-smoke-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download tested packages
+        uses: actions/download-artifact@v8
+        with:
+          path: packages
+
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: agent-build-${{ github.sha }}
+          target_commitish: ${{ github.sha }}
+          name: Agent packages ${{ github.sha }}
+          body: Debian and Ubuntu agent packages built and smoke-tested from this commit.
+          draft: false
+          prerelease: false
+          make_latest: false
+          files: packages/**/*.deb
+          fail_on_unmatched_files: true

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(volta LANGUAGES CXX)
+project(volta VERSION 0.1.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -15,8 +15,63 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_L
     message(FATAL_ERROR "GCC 13+ required (found ${CMAKE_CXX_COMPILER_VERSION})")
 endif()
 
+# Release and RelWithDebInfo only. dpkg-buildflags prints a shell string;
+# SHELL: splits it. -O* is dropped because the build type already sets it.
+if(UNIX AND NOT APPLE AND
+   (CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo"))
+    set(_debian_cxxflags_result 1)
+    set(_debian_cppflags_result 1)
+    set(_debian_ldflags_result 1)
+    find_program(DPKG_BUILDFLAGS_EXECUTABLE dpkg-buildflags)
+    if(DPKG_BUILDFLAGS_EXECUTABLE)
+        execute_process(
+            COMMAND "${DPKG_BUILDFLAGS_EXECUTABLE}" --get CXXFLAGS
+            OUTPUT_VARIABLE _debian_cxxflags
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _debian_cxxflags_result
+        )
+        execute_process(
+            COMMAND "${DPKG_BUILDFLAGS_EXECUTABLE}" --get CPPFLAGS
+            OUTPUT_VARIABLE _debian_cppflags
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _debian_cppflags_result
+        )
+        execute_process(
+            COMMAND "${DPKG_BUILDFLAGS_EXECUTABLE}" --get LDFLAGS
+            OUTPUT_VARIABLE _debian_ldflags
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _debian_ldflags_result
+        )
+    endif()
+
+    if(DPKG_BUILDFLAGS_EXECUTABLE AND
+       _debian_cxxflags_result EQUAL 0 AND
+       _debian_cppflags_result EQUAL 0 AND
+       _debian_ldflags_result EQUAL 0)
+        message(STATUS "Using dpkg-buildflags for compiler/linker hardening")
+        string(REGEX REPLACE "(^| )-O(0|1|2|3|s|g|fast)( |$)" " " _debian_cxxflags
+               "${_debian_cxxflags}")
+    else()
+        message(STATUS "dpkg-buildflags unavailable; using baseline hardening flags")
+        set(_debian_cxxflags
+            "-D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wformat -Werror=format-security")
+        set(_debian_cppflags "")
+        set(_debian_ldflags "-Wl,-z,relro")
+    endif()
+
+    string(STRIP "${_debian_cxxflags} ${_debian_cppflags}" _debian_compile)
+    string(STRIP "${_debian_ldflags} -Wl,-z,now" _debian_link)
+    add_compile_options("SHELL:${_debian_compile}")
+    add_link_options("SHELL:${_debian_link}")
+endif()
+
 # --- Dependencies ---
-find_package(protobuf CONFIG REQUIRED)
+# Nix/vcpkg provides a protobuf config package, while Debian ships the
+# FindProtobuf module instead. Support both without changing imported targets.
+find_package(protobuf CONFIG QUIET)
+if(NOT protobuf_FOUND)
+    find_package(Protobuf REQUIRED)
+endif()
 find_package(gRPC CONFIG REQUIRED)
 find_package(fmt CONFIG REQUIRED)
 find_package(tomlplusplus CONFIG REQUIRED)
@@ -116,11 +171,13 @@ target_compile_definitions(volta_lib PUBLIC
 
 # --- Agent executable ---
 add_executable(volta src/main.cc)
+set_target_properties(volta PROPERTIES OUTPUT_NAME voltad)
 target_link_libraries(volta PRIVATE volta_lib)
 
 install(TARGETS volta RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-file(CREATE_LINK volta "${CMAKE_CURRENT_BINARY_DIR}/voltad" SYMBOLIC)
-install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/voltad"
+file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/volta")
+file(CREATE_LINK voltad "${CMAKE_CURRENT_BINARY_DIR}/volta" SYMBOLIC)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/volta"
     DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES ${CMAKE_SOURCE_DIR}/agent.example.conf
     DESTINATION ${CMAKE_INSTALL_DATADIR}/volta
@@ -201,6 +258,86 @@ endif()
 
 # TODO: find rocm_smi and oneapi level_zero
 # TODO: find PMU (libpfm)
+
+# --- Debian package ---
+set(VOLTA_PACKAGE_VERSION "${PROJECT_VERSION}" CACHE STRING
+    "Upstream version to use in the Debian package")
+set(VOLTA_PACKAGE_DISTRO_TAG "" CACHE STRING
+    "Distribution tag for the Debian package (for example, ubuntu24.04 or deb13)")
+
+# Default the distro tag from the build environment, while allowing packaging
+# wrappers to pass an explicit target distro when cross-building.
+if(NOT VOLTA_PACKAGE_DISTRO_TAG)
+    set(_volta_os_id "")
+    set(_volta_os_version "")
+    if(EXISTS "/etc/os-release")
+        file(STRINGS "/etc/os-release" _volta_os_id_line REGEX "^ID=")
+        file(STRINGS "/etc/os-release" _volta_os_version_line REGEX "^VERSION_ID=")
+        string(REGEX REPLACE "^ID=\"?([^\"]*)\"?$" "\\1"
+               _volta_os_id "${_volta_os_id_line}")
+        string(REGEX REPLACE "^VERSION_ID=\"?([^\"]*)\"?$" "\\1"
+               _volta_os_version "${_volta_os_version_line}")
+    endif()
+    if(_volta_os_id STREQUAL "debian")
+        set(_volta_os_id "deb")
+    endif()
+    if(_volta_os_id AND _volta_os_version)
+        set(VOLTA_PACKAGE_DISTRO_TAG "${_volta_os_id}${_volta_os_version}")
+    else()
+        set(VOLTA_PACKAGE_DISTRO_TAG "linux")
+        message(WARNING
+            "Could not detect a distro tag; pass -DVOLTA_PACKAGE_DISTRO_TAG explicitly")
+    endif()
+endif()
+
+if(NOT VOLTA_PACKAGE_VERSION MATCHES "^[0-9][A-Za-z0-9.+~]*$")
+    message(FATAL_ERROR
+        "VOLTA_PACKAGE_VERSION must be a Debian-compatible upstream version (got '${VOLTA_PACKAGE_VERSION}')")
+endif()
+if(NOT VOLTA_PACKAGE_DISTRO_TAG MATCHES "^[a-z0-9][a-z0-9.+]*$")
+    message(FATAL_ERROR
+        "VOLTA_PACKAGE_DISTRO_TAG must contain lowercase letters, digits, dots, or plus signs (got '${VOLTA_PACKAGE_DISTRO_TAG}')")
+endif()
+
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/debian-control")
+
+set(CPACK_GENERATOR "DEB")
+set(CPACK_PACKAGE_NAME "volta-agent")
+set(CPACK_PACKAGE_VENDOR "Volta")
+set(CPACK_PACKAGE_CONTACT "Filip Wolinski-Nagorko <fil.wolinski@gmail.com>")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Volta system monitoring agent and CLI")
+set(CPACK_PACKAGE_DESCRIPTION
+    "Volta collects system and hardware metrics and sends them to a configured Volta server.")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/monvit/volta")
+set(CPACK_PACKAGE_VERSION "${VOLTA_PACKAGE_VERSION}")
+set(CPACK_DEBIAN_PACKAGE_RELEASE "1~${VOLTA_PACKAGE_DISTRO_TAG}")
+set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "${CPACK_PACKAGE_HOMEPAGE_URL}")
+set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "${CPACK_PACKAGE_DESCRIPTION}")
+set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${CPACK_PACKAGE_CONTACT}")
+set(CPACK_STRIP_FILES ON)
+set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
+set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "arm64")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^i[3-6]86$")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "i386")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(armv7l|armv7)$")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "armhf")
+endif()
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "systemd, adduser")
+foreach(script IN ITEMS postinst prerm postrm)
+    configure_file(packaging/debian/${script}.in
+                   "${CMAKE_CURRENT_BINARY_DIR}/debian-control/${script}" @ONLY)
+endforeach()
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+    "${CMAKE_CURRENT_BINARY_DIR}/debian-control/postinst"
+    "${CMAKE_CURRENT_BINARY_DIR}/debian-control/prerm"
+    "${CMAKE_CURRENT_BINARY_DIR}/debian-control/postrm")
+include(CPack)
 
 # --- Scripts ---
 find_program(GIT_EXE git)
