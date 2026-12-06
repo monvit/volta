@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: volta
       POSTGRES_DB: volta
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U volta -d volta"]
+      test: [ "CMD-SHELL", "pg_isready -U volta -d volta" ]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -24,8 +24,15 @@ services:
         condition: service_healthy
     environment:
       DB_DSN: postgres://volta:volta@timescaledb:5432/volta?sslmode=disable
-    command: ["volta-migrate", "up"]
+    command: [ "volta-migrate", "up" ]
     restart: "no"
+
+  analysis:
+    image: volta-analysis:local
+    build:
+      context: ./sources/analysis
+      dockerfile: Dockerfile
+    restart: unless-stopped
 
   server:
     image: volta-server:local
@@ -35,10 +42,14 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      analysis:
+        condition: service_healthy
     environment:
       DB_ENABLED: "true"
       DB_DSN: postgres://volta:volta@timescaledb:5432/volta?sslmode=disable
       DB_RETENTION_DAYS: "30"
+      ANALYSIS_ENABLED: "true"
+      ANALYSIS_URL: http://analysis:8000
     ports:
       - "5000:5000"
       - "8080:8080"

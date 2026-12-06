@@ -20,3 +20,11 @@ sources/server/tmp
 result
 result-*
 /data/
+
+# --- Analysis ---
+sources/analysis/.venv/
+sources/analysis/.pytest_cache/
+sources/analysis/.ruff_cache/
+**/__pycache__/
+
+volta-document
