@@ -45,6 +45,7 @@
             agent = pkgs.callPackage ./nix/packages/volta-agent.nix { inherit version; };
             server = pkgs.callPackage ./nix/packages/volta-server.nix { inherit version; };
             dashboard = pkgs.callPackage ./nix/packages/volta-dashboard.nix { inherit version; };
+            analysis = pkgs.callPackage ./nix/packages/volta-analysis.nix { inherit version; };
             migrate = pkgs.callPackage ./nix/packages/volta-migrate.nix {
               volta-server = config.packages.server;
             };

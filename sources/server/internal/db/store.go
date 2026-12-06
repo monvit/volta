@@ -3,6 +3,8 @@ package db
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -259,12 +261,20 @@ func (s *Store) applyRetention(ctx context.Context) error {
 	return err
 }
 
+type SeriesFilter struct {
+	MetricType int16
+	DeviceID   string
+}
+
 type QueryOptions struct {
-	AgentID    string
-	MetricType *int16
-	From       time.Time
-	To         time.Time
-	Limit      int
+	AgentID     string
+	MetricType  *int16
+	MetricTypes []int16
+	Series      []SeriesFilter
+	From        time.Time
+	To          time.Time
+	Limit       int
+	Newest      bool
 }
 
 func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
@@ -272,18 +282,7 @@ func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
 		o.Limit = maxQueryLimit
 	}
 
-	q := `SELECT ts, agent_id, metric_type, device_id, value
-		FROM metrics
-		WHERE agent_id = $1 AND ts >= $2 AND ts <= $3`
-	args := []any{o.AgentID, o.From, o.To}
-
-	if o.MetricType != nil {
-		q += ` AND metric_type = $4`
-		args = append(args, *o.MetricType)
-	}
-
-	q += fmt.Sprintf(` ORDER BY ts ASC LIMIT %d`, o.Limit)
-
+	q, args := buildMetricsQuery(o)
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("db: query metrics: %w", err)
@@ -301,6 +300,45 @@ func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("db: iterate metrics: %w", err)
 	}
+	if o.Newest {
+		slices.Reverse(out)
+	}
 
 	return out, nil
+}
+
+func buildMetricsQuery(o QueryOptions) (string, []any) {
+	q := `SELECT ts, agent_id, metric_type, device_id, value
+		FROM metrics
+		WHERE agent_id = $1 AND ts >= $2 AND ts <= $3`
+	args := []any{o.AgentID, o.From, o.To}
+
+	switch {
+	case len(o.Series) > 0:
+		parts := make([]string, 0, len(o.Series))
+		for _, series := range o.Series {
+			n := len(args) + 1
+			if series.DeviceID == "" || series.DeviceID == "system" {
+				parts = append(parts, fmt.Sprintf("(metric_type = $%d AND (device_id IS NULL OR device_id = '' OR device_id = 'system'))", n))
+				args = append(args, series.MetricType)
+				continue
+			}
+			parts = append(parts, fmt.Sprintf("(metric_type = $%d AND device_id = $%d)", n, n+1))
+			args = append(args, series.MetricType, series.DeviceID)
+		}
+		q += " AND (" + strings.Join(parts, " OR ") + ")"
+	case len(o.MetricTypes) > 0:
+		q += fmt.Sprintf(" AND metric_type = ANY($%d::smallint[])", len(args)+1)
+		args = append(args, o.MetricTypes)
+	case o.MetricType != nil:
+		q += fmt.Sprintf(" AND metric_type = $%d", len(args)+1)
+		args = append(args, *o.MetricType)
+	}
+
+	order := "ASC"
+	if o.Newest {
+		order = "DESC"
+	}
+	q += fmt.Sprintf(" ORDER BY ts %s LIMIT %d", order, o.Limit)
+	return q, args
 }

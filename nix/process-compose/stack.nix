@@ -41,6 +41,28 @@ in
       availability.restart = "no";
     };
 
+    analysis = {
+      command = config.packages.analysis;
+      environment = {
+        HOST = "127.0.0.1";
+        PORT = "8000";
+      };
+      readiness_probe = {
+        http_get = {
+          host = "127.0.0.1";
+          scheme = "http";
+          path = "/healthz";
+          port = 8000;
+        };
+        initial_delay_seconds = 0;
+        period_seconds = 1;
+        timeout_seconds = 2;
+        success_threshold = 1;
+        failure_threshold = 30;
+      };
+      shutdown.timeout_seconds = 10;
+    };
+
     server = {
       command = pkgs.writeShellApplication {
         name = "volta-server-dev";
@@ -58,8 +80,13 @@ in
         DB_ENABLED = "true";
         DB_DSN = dbDsn;
         DB_RETENTION_DAYS = "30";
+        ANALYSIS_ENABLED = "true";
+        ANALYSIS_URL = "http://127.0.0.1:8000";
       };
-      depends_on.migrate.condition = "process_completed_successfully";
+      depends_on = {
+        migrate.condition = "process_completed_successfully";
+        analysis.condition = "process_healthy";
+      };
       readiness_probe = {
         http_get = {
           host = "127.0.0.1";
