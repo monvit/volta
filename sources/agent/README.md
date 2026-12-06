@@ -29,12 +29,12 @@ export VCPKG_ROOT=~/vcpkg
 
 ### 3. Build Project
 
-```bash
-# Configurate the project, compile dependencies.
-cmake -B build -S . --preset default
+From `sources/agent`, configure and build with the `default` CMake preset. The
+preset uses `$VCPKG_ROOT` to locate vcpkg:
 
-# Compilation
-cmake --build build
+```bash
+cmake --preset default
+cmake --build --preset default
 ```
 
 ### 4. Run Tests
@@ -49,7 +49,7 @@ ctest --test-dir build --output-on-failure
 ./build/volta_tests
 ```
 
-To configure without tests: `cmake -B build -S . --preset default -DBUILD_TESTING=OFF`.
+To configure without tests: `cmake --preset default -DBUILD_TESTING=OFF`.
 
 ### 5. Run Agent Locally
 
@@ -80,7 +80,7 @@ For local builds, pass the config explicitly:
 ./build/voltad --config agent.conf
 ```
 
-You can use `sources/agent/agent.example.conf` as a starting point.
+You can use `agent.example.conf` as a starting point.
 
 ### Supported keys
 
@@ -116,6 +116,68 @@ Unknown top-level keys are ignored with a warning.
 
 ## Install and Run as a systemd Service
 
+### Build distribution packages
+
+From the repository root, build the package inside a Docker container for the
+distribution you want to install it on. The container's compiler and shared
+libraries are what end up in the binary, so it does not refer to `/nix/store`.
+Debian 13 is written to `sources/agent/build/`, and Ubuntu 26.04 to
+`sources/agent/build-ubuntu-26.04/`. Pass another directory as the first
+argument when you want the `.deb` somewhere else. Your user needs a running
+Docker daemon. The `nix run` forms are the same scripts, with `docker`, `git`,
+and `coreutils` added to `PATH`.
+
+```bash
+bash scripts/build-agent-deb.sh
+bash scripts/build-agent-ubuntu.sh
+nix run .#build-agent-deb
+nix run .#build-agent-ubuntu
+```
+
+There is no Ubuntu 24.04 script, and CI does not build that release. Point the
+Debian script at its image if you need a package for it:
+
+```bash
+VOLTA_BUILD_IMAGE=ubuntu:24.04 VOLTA_OUTPUT_SUFFIX=-ubuntu-24.04 \
+  bash scripts/build-agent-deb.sh
+```
+
+The [package workflow](../../.github/workflows/agent_packages.yml) builds the
+Debian 13 and Ubuntu 26.04 packages, installs each one in a systemd container,
+and publishes both as GitHub Release assets on pushes to `main`. See the
+[Debian builder](../../nix/packages/build-agent-deb/README.md) and
+[Ubuntu builder](../../nix/packages/build-agent-ubuntu/README.md) for the same
+commands from the point of view of each package.
+
+For manual CPack builds, run on the target distribution and use its native
+development libraries (rather than the vcpkg CMake preset) so the package's
+shared-library dependencies match that system. From `sources/agent`:
+
+```bash
+cmake -S . -B build \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF \
+  -DVOLTA_PACKAGE_VERSION=0.1.0 -DVOLTA_PACKAGE_DISTRO_TAG=deb13
+cmake --build build --target package
+```
+
+For Ubuntu 24.04, build on Ubuntu 24.04 and use
+`-DVOLTA_PACKAGE_DISTRO_TAG=ubuntu24.04`. The version
+defaults to the project version, and the distro tag defaults to the build
+host's `/etc/os-release` when omitted. The resulting filename and Debian
+package version include a packaging revision and distro tag, for example
+`volta-agent_0.1.0-1~deb13_amd64.deb`. The package installs `voltad`, the
+`volta` CLI symlink, the systemd unit, and the sysusers definition. On
+installation its post-install script creates the `volta` service account/group
+and adds the invoking user (identified through `SUDO_USER` or `PKEXEC_UID`) to
+the `volta` group. If installing directly as root without either variable,
+add the desired login user manually with `usermod -aG volta USER`. The package
+reloads systemd's unit definitions; enable and start the service with
+`systemctl enable --now volta-agent`. Upgrades restart the service if it is
+already active. `apt remove` stops the service and removes its enablement link;
+`apt purge` also clears systemd helper state, but deliberately preserves the
+`volta` account, `/var/lib/volta`, and `/etc/volta` to avoid deleting data.
+Remove those manually only if you want a complete data reset.
+
 The install uses FHS paths: binaries in `bin`, the
 example configuration in `share/volta`, `volta-agent.service` in
 `lib/systemd/system`, and the `volta` user definition in `lib/sysusers.d`.
@@ -127,7 +189,8 @@ Configure the install prefix before building so the generated unit points to
 the installed binary (for example `/usr/bin/voltad`):
 
 ```bash
-cmake -S . -B build --preset default -DCMAKE_INSTALL_PREFIX=/usr
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF
 cmake --build build
 sudo cmake --install build
 sudo systemd-sysusers                 # creates the volta user/group from sysusers.d

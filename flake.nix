@@ -48,6 +48,10 @@
             migrate = pkgs.callPackage ./nix/packages/volta-migrate.nix {
               volta-server = config.packages.server;
             };
+            build-agent-deb =
+              pkgs.callPackage ./nix/packages/build-agent-deb/default.nix { };
+            build-agent-ubuntu =
+              pkgs.callPackage ./nix/packages/build-agent-ubuntu/default.nix { };
             default = config.packages.stack;
           };
 
