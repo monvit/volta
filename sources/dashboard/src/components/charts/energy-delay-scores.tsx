@@ -45,10 +45,7 @@ export function EnergyDelayScores({ metricType, series }: EnergyDelayScoresProps
   const [kText, setKText] = useState("2");
   const k = Number(kText);
   const kValid = Number.isFinite(k) && k > 1;
-  const rows = useMemo(
-    () => scoreStretches(metricType, series, k),
-    [metricType, series, k],
-  );
+  const rows = useMemo(() => scoreStretches(metricType, series, k), [metricType, series, k]);
 
   if (!isPowerMetric(metricType) || series.length === 0) return null;
 
@@ -67,7 +64,10 @@ export function EnergyDelayScores({ metricType, series }: EnergyDelayScoresProps
           </p>
         </div>
         <div className="flex w-28 shrink-0 flex-col gap-1">
-          <Label htmlFor="compare-k" className="text-[10px] tracking-wide text-muted-foreground uppercase">
+          <Label
+            htmlFor="compare-k"
+            className="text-[10px] tracking-wide text-muted-foreground uppercase"
+          >
             k
           </Label>
           <Input

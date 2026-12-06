@@ -67,8 +67,7 @@ export function UplotReact({
       propOptionsRef.current = options;
       if (!chartRef.current || state === "create") {
         const previous = chartRef.current;
-        const shouldResetScales =
-          typeof resetScales === "function" ? resetScales() : resetScales;
+        const shouldResetScales = typeof resetScales === "function" ? resetScales() : resetScales;
         const keptX =
           previous != null && !shouldResetScales
             ? { min: previous.scales.x.min, max: previous.scales.x.max }
