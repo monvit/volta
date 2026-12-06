@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+
+import uvicorn
 from fastapi import FastAPI, Response
 
 from volta_analysis.analysis import run
@@ -36,4 +39,13 @@ def report(request: AnalysisRequest) -> Response:
             "Cache-Control": "no-store",
             "Content-Disposition": 'attachment; filename="volta-report.pdf"',
         },
+    )
+
+
+def main() -> None:
+    """Start the sidecar. HOST and PORT override the listen address."""
+    uvicorn.run(
+        "volta_analysis.api:app",
+        host=os.environ.get("HOST", "0.0.0.0"),
+        port=int(os.environ.get("PORT", "8000")),
     )

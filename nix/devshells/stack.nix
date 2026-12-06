@@ -8,6 +8,7 @@ pkgs.mkShell {
     self'.packages.agent
     self'.packages.server
     self'.packages.dashboard
+    self'.packages.analysis
     config.process-compose.stack.services.outputs.devShell
   ];
   packages = [
@@ -15,6 +16,7 @@ pkgs.mkShell {
     self'.packages.agent
     self'.packages.server
     self'.packages.dashboard
+    self'.packages.analysis
     self'.packages.migrate
     pkgs.curl
   ];

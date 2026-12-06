@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 volta-analyze = "volta_analysis.cli:main"
+volta-analysis = "volta_analysis.api:main"
 
 [dependency-groups]
 dev = [

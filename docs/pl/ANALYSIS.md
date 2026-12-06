@@ -182,7 +182,7 @@ uv run volta-analyze dump.csv --pair \
 uv run volta-analyze dump.csv --sma-period 20 --ema-period 20 --pdf --output raport.pdf
 
 # sidecar HTTP
-uv run uvicorn volta_analysis.api:app --host 0.0.0.0 --port 8000
+uv run volta-analysis
 ```
 
 Plik CSV agenta ma nagłówek `metric_type;device_id;timestamp;value` (średnik mimo rozszerzenia `.csv`), znaczniki czasu w nanosekundach i nazwy enumów z `sources/proto/types/metric.proto`.

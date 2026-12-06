@@ -10,7 +10,7 @@ analyze:
 	$(UV) run volta-analyze $(CSV)
 
 serve:
-	$(UV) run uvicorn volta_analysis.api:app --host 0.0.0.0 --port 8000
+	$(UV) run volta-analysis
 
 test:
 	$(UV) run pytest
