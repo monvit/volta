@@ -66,13 +66,26 @@ export function UplotReact({
       const state = optionsUpdateState(propOptionsRef.current, options);
       propOptionsRef.current = options;
       if (!chartRef.current || state === "create") {
-        destroy(chartRef.current);
+        const previous = chartRef.current;
+        const shouldResetScales = typeof resetScales === "function" ? resetScales() : resetScales;
+        const keptX =
+          previous != null && !shouldResetScales
+            ? { min: previous.scales.x.min, max: previous.scales.x.max }
+            : null;
+        // Build the replacement with this render's data. A follow-up
+        // setData(resetScales: false) runs before uPlot commits its initial
+        // x scale, and redraw() then stores that still-null range.
+        propDataRef.current = data;
+        destroy(previous);
         create();
+        if (keptX?.min != null && keptX.max != null && chartRef.current != null) {
+          chartRef.current.setScale("x", { min: keptX.min, max: keptX.max });
+        }
       } else if (state === "update") {
         chartRef.current.setSize({ width: options.width, height: options.height });
       }
     }
-  }, [options, create, destroy]);
+  }, [options, data, resetScales, create, destroy]);
 
   useEffect(() => {
     if (propDataRef.current !== data) {

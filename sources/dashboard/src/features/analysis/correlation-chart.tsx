@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react";
-import { useChartChromeColors } from "@/components/charts/detailed-chart";
+import { useChartChromeColors } from "@/components/charts/chart-chrome";
 import { useMeasuredWidth } from "@/hooks/use-measured-width";
 import {
   pairRollups,

@@ -1,5 +1,6 @@
 import {
   ArrowsClockwiseIcon,
+  ArrowsLeftRightIcon,
   CaretLeftIcon,
   ChartLineIcon,
   PulseIcon,
@@ -24,6 +25,7 @@ const VIEW_TITLE: Record<View, string> = {
   dashboard: "Live Dashboard",
   detail: "Metric Detail",
   analysis: "Analysis",
+  compare: "Compare",
 };
 
 const STREAM_LABEL: Record<StreamStatus, string> = {
@@ -82,6 +84,15 @@ function Sidebar() {
         >
           <SquaresFourIcon className="size-4" />
           {!collapsed && <span>Dashboard</span>}
+        </Button>
+        <Button
+          variant={view === "compare" ? "secondary" : "outline"}
+          size="sm"
+          className={cn("justify-start", collapsed && "justify-center px-0")}
+          onClick={() => setView("compare")}
+        >
+          <ArrowsLeftRightIcon className="size-4" />
+          {!collapsed && <span>Compare</span>}
         </Button>
         <Button
           variant={view === "analysis" ? "secondary" : "outline"}

@@ -2,8 +2,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { AnalysisResults } from "@/features/analysis/analysis-results";
-import { formatAnalysisKeyLabel } from "@/lib/analysis";
+import { SeriesSelect } from "@/features/analysis/series-select";
 import { useSelectedAgentId } from "@/stores/agent-store";
 import {
   useAnalysisActions,
@@ -13,9 +14,6 @@ import {
 } from "@/stores/analysis-store";
 import { useBaseUrl } from "@/stores/connection-store";
 import { useSeries } from "@/stores/metrics-store";
-
-const controlClass =
-  "h-8 w-full min-w-0 rounded-none border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50";
 
 interface AnalysisPanelProps {
   selectedSeriesKey: string;
@@ -111,51 +109,44 @@ export function AnalysisPanel({ selectedSeriesKey }: AnalysisPanelProps) {
   return (
     <Card className="gap-4 px-(--card-spacing)">
       <div className="flex flex-wrap items-end gap-3">
-        <Field label="Series X">
-          <select
-            className={controlClass}
+        <Field id="detail-series-x" label="Series X">
+          <SeriesSelect
+            id="detail-series-x"
             value={effectiveX}
-            onChange={(e) => setX(e.target.value)}
-          >
-            {options.map((item) => (
-              <option key={item.key} value={item.analysisKey}>
-                {formatAnalysisKeyLabel(item.analysisKey)}
-              </option>
-            ))}
-          </select>
+            onValueChange={setX}
+            options={options}
+          />
         </Field>
-        <Field label="Series Y">
-          <select
-            className={controlClass}
+        <Field id="detail-series-y" label="Series Y">
+          <SeriesSelect
+            id="detail-series-y"
             value={effectiveY}
-            onChange={(e) => setY(e.target.value)}
-          >
-            {!effectiveY && <option value="">Not selected</option>}
-            {options.map((item) => (
-              <option key={item.key} value={item.analysisKey}>
-                {formatAnalysisKeyLabel(item.analysisKey)}
-              </option>
-            ))}
-          </select>
+            onValueChange={setY}
+            options={options}
+            emptyLabel="Not selected"
+          />
         </Field>
-        <Field label="Last (min)">
+        <Field id="detail-minutes" label="Last (min)">
           <Input
+            id="detail-minutes"
             type="number"
             min={1}
             value={minutes}
             onChange={(e) => setMinutes(Number(e.target.value))}
           />
         </Field>
-        <Field label="Bucket (s)">
+        <Field id="detail-bucket" label="Bucket (s)">
           <Input
+            id="detail-bucket"
             type="number"
             min={1}
             value={bucketSeconds}
             onChange={(e) => setBucketSeconds(Number(e.target.value))}
           />
         </Field>
-        <Field label="Sigma">
+        <Field id="detail-sigma" label="Sigma">
           <Input
+            id="detail-sigma"
             type="number"
             min={0.1}
             step={0.1}
@@ -163,8 +154,9 @@ export function AnalysisPanel({ selectedSeriesKey }: AnalysisPanelProps) {
             onChange={(e) => setSigma(Number(e.target.value))}
           />
         </Field>
-        <Field label="SMA period">
+        <Field id="detail-sma" label="SMA period">
           <Input
+            id="detail-sma"
             type="number"
             min={1}
             step={1}
@@ -172,8 +164,9 @@ export function AnalysisPanel({ selectedSeriesKey }: AnalysisPanelProps) {
             onChange={(e) => setSmaPeriod(e.target.value)}
           />
         </Field>
-        <Field label="EMA period">
+        <Field id="detail-ema" label="EMA period">
           <Input
+            id="detail-ema"
             type="number"
             min={1}
             step={1}
@@ -218,11 +211,13 @@ export function AnalysisPanel({ selectedSeriesKey }: AnalysisPanelProps) {
   );
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
+function Field({ id, label, children }: { id: string; label: string; children: ReactNode }) {
   return (
-    <label className="flex min-w-28 flex-1 flex-col gap-1 text-[10px] tracking-wide text-muted-foreground uppercase">
-      {label}
+    <div className="flex min-w-28 flex-1 flex-col gap-1">
+      <Label htmlFor={id} className="text-[10px] tracking-wide text-muted-foreground uppercase">
+        {label}
+      </Label>
       {children}
-    </label>
+    </div>
   );
 }

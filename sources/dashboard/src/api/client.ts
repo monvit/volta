@@ -91,6 +91,63 @@ async function postAnalysis(
   return res;
 }
 
+export interface AgentMetricPoint {
+  ts: string;
+  agent_id: string;
+  metric_type: number;
+  device_id?: string | null;
+  value: number;
+}
+
+export class MetricsUnavailableError extends Error {
+  constructor() {
+    super("Historical metrics are unavailable (database disabled).");
+    this.name = "MetricsUnavailableError";
+  }
+}
+
+export interface FetchAgentMetricsOptions {
+  from: string;
+  to: string;
+  metricType: number;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
+/** Historical metric samples for one agent and metric type. */
+export async function fetchAgentMetrics(
+  baseUrl: string,
+  agentId: string,
+  { from, to, metricType, limit, signal }: FetchAgentMetricsOptions,
+): Promise<AgentMetricPoint[]> {
+  const params = new URLSearchParams({
+    from,
+    to,
+    metric_type: String(metricType),
+  });
+  if (limit != null) params.set("limit", String(limit));
+
+  const url = apiUrl(
+    baseUrl,
+    `/api/agents/${encodeURIComponent(agentId)}/metrics?${params.toString()}`,
+  );
+  const res = await fetch(url, {
+    headers: { Accept: "application/json" },
+    signal,
+  });
+
+  if (res.status === 503) {
+    throw new MetricsUnavailableError();
+  }
+
+  if (!res.ok) {
+    throw new Error(`Metrics request failed (${res.status} ${res.statusText})`);
+  }
+
+  const json = (await res.json()) as { points?: AgentMetricPoint[] | null };
+  return json.points ?? [];
+}
+
 /** Ask an agent to begin streaming.
  * Subscribe to /ws first so no opening batches are missed.
  **/
