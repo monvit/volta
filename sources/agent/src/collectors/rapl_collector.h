@@ -36,12 +36,26 @@ class RaplCollector final : public RegisteredCollector<RaplCollector> {
     uint64_t max_energy_range_uj = 0;
   };
 
+  struct CoreZone {
+    std::filesystem::path path;
+    int socket_index = 0;
+    int core_index = 0;
+    uint64_t max_energy_range_uj = 0;
+    uint64_t last_energy_uj = 0;
+    std::chrono::steady_clock::time_point last_read_time{};
+    bool initialized = false;
+  };
+
   static bool IsPackageName(const std::string& name);
   static std::optional<int> ParseSocketIndex(const std::string& name);
+  static bool IsCoreName(const std::string& name);
+  static std::optional<int> ParseCoreIndex(const std::string& name);
   static uint64_t DeltaEnergyUj(uint64_t now, uint64_t last,
                                 uint64_t max_range_uj);
 
   std::vector<PackageZone> DiscoverPackages() const;
+  std::vector<CoreZone> DiscoverCoreZones(
+      const std::vector<PackageZone>& packages) const;
   bool ReadU64File(const std::filesystem::path& path, uint64_t* out) const;
   bool ReadNameFile(const std::filesystem::path& path, std::string* out) const;
 
@@ -50,6 +64,7 @@ class RaplCollector final : public RegisteredCollector<RaplCollector> {
   std::vector<MetricType> requested_metrics_;
   bool initialized_ = false;
   PackageZone active_;
+  std::vector<CoreZone> core_zones_;
   uint64_t last_energy_uj_ = 0;
   std::chrono::steady_clock::time_point last_read_time_{};
 };

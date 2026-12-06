@@ -16,6 +16,11 @@ sources/server/pb/
 sources/server/server
 sources/server/tmp
 
+# --- Nix ---
+result
+result-*
+/data/
+
 # --- Analysis ---
 sources/analysis/.venv/
 sources/analysis/.pytest_cache/
