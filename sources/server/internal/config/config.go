@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 
@@ -219,8 +220,12 @@ func Load() (*Config, error) {
 		cfg.DB.Retention = DEFAULT_DB_RETENTION_DAYS
 	}
 
-	if cfg.Analysis.Enabled && cfg.Analysis.URL == "" {
-		errs = append(errs, fmt.Errorf("analysis.enabled requires analysis.url (or ANALYSIS_URL)"))
+	if cfg.Analysis.Enabled {
+		if cfg.Analysis.URL == "" {
+			errs = append(errs, fmt.Errorf("analysis.enabled requires analysis.url (or ANALYSIS_URL)"))
+		} else if err := validateAnalysisURL(cfg.Analysis.URL); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if cfg.Analysis.Timeout <= 0 || cfg.Analysis.Timeout > MAX_ANALYSIS_TIMEOUT {
 		cfg.Analysis.Timeout = DEFAULT_ANALYSIS_TIMEOUT
@@ -234,4 +239,12 @@ func Load() (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func validateAnalysisURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("analysis.url must be an absolute http or https URL")
+	}
+	return nil
 }

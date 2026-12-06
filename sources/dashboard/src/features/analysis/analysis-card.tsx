@@ -193,7 +193,9 @@ export function AnalysisCard() {
         </p>
       )}
       {error && (
-        <p role="alert" className="text-xs text-destructive">{error}</p>
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
       )}
 
       {result && (

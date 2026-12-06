@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -280,18 +282,21 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 		}
 		allowed[metricType] = struct{}{}
 	}
-	for _, pair := range payload.Pairs {
-		if pair[0] == "" || pair[1] == "" {
-			http.Error(w, "invalid pair", http.StatusBadRequest)
-			return
-		}
+	series, err := analysisSeries(payload.Pairs)
+	if err != nil {
+		http.Error(w, "invalid pair", http.StatusBadRequest)
+		return
 	}
 
+	limit := s.analyzer.MaxRows()
 	points, err := s.store.Query(r.Context(), dbstore.QueryOptions{
-		AgentID: chi.URLParam(r, "id"),
-		From:    from,
-		To:      to,
-		Limit:   s.analyzer.MaxRows(),
+		AgentID:     chi.URLParam(r, "id"),
+		MetricTypes: payload.MetricTypes,
+		Series:      series,
+		From:        from,
+		To:          to,
+		Limit:       limit,
+		Newest:      true,
 	})
 	if err != nil {
 		logger.Error("db query failed: %v", err)
@@ -322,9 +327,15 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 		})
 	}
 
+	var notices []string
+	if len(points) >= limit {
+		notices = []string{fmt.Sprintf("truncated to the newest %d samples", limit)}
+	}
+
 	req := analysis.Request{
-		Source: "database",
-		Points: rows,
+		Source:  "database",
+		Points:  rows,
+		Notices: notices,
 		Options: analysis.Options{
 			BucketSeconds: payload.BucketSeconds,
 			Sigma:         payload.Sigma,
@@ -432,6 +443,41 @@ func readBody(r *http.Request) []byte {
 	defer r.Body.Close()
 	data, _ := io.ReadAll(r.Body)
 	return data
+}
+
+func analysisSeries(pairs [][2]string) ([]dbstore.SeriesFilter, error) {
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	seen := make(map[dbstore.SeriesFilter]struct{}, len(pairs)*2)
+	series := make([]dbstore.SeriesFilter, 0, len(pairs)*2)
+	for _, pair := range pairs {
+		for _, key := range pair {
+			metricType, deviceID, ok := parseSeriesKey(key)
+			if !ok {
+				return nil, errors.New("invalid pair")
+			}
+			filter := dbstore.SeriesFilter{MetricType: metricType, DeviceID: deviceID}
+			if _, exists := seen[filter]; exists {
+				continue
+			}
+			seen[filter] = struct{}{}
+			series = append(series, filter)
+		}
+	}
+	return series, nil
+}
+
+func parseSeriesKey(key string) (int16, string, bool) {
+	metric, device, ok := strings.Cut(key, "@")
+	if !ok || metric == "" || device == "" || metric == "METRIC_TYPE_UNSPECIFIED" {
+		return 0, "", false
+	}
+	value, known := pbt.MetricType_value[metric]
+	if !known || value < 0 || value > math.MaxInt16 {
+		return 0, "", false
+	}
+	return int16(value), device, true
 }
 
 func parseTimeRange(r *http.Request) (time.Time, time.Time, error) {

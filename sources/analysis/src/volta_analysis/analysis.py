@@ -27,6 +27,7 @@ from volta_analysis.model import (
 
 def run(request: AnalysisRequest) -> AnalysisResult:
     result = AnalysisResult(source=request.source)
+    result.warnings.extend(request.notices)
     options = request.options
     grouped = group_by_series(request.points)
 

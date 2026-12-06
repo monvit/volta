@@ -39,6 +39,7 @@ class AnalysisRequest(BaseModel):
     source: Source
     points: list[Point] = Field(default_factory=list, max_length=MAX_POINTS)
     options: AnalysisOptions = Field(default_factory=AnalysisOptions)
+    notices: list[str] = Field(default_factory=list)
 
 
 class SeriesStats(BaseModel):

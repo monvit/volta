@@ -165,11 +165,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
           </div>
         </header>
         <main className="flex-1 overflow-y-auto p-6">
-          {view === "analysis" ? (
-            <AnalysisView />
-          ) : (
-            children
-          )}
+          {view === "analysis" ? <AnalysisView /> : children}
         </main>
       </div>
     </div>

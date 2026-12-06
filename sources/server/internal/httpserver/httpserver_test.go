@@ -69,8 +69,14 @@ func TestAnalysisRoutesForwardOptionsAndMetrics(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("status %d: %s", response.Code, response.Body)
 			}
-			if store.query.AgentID != "agent-1" || store.query.Limit != 100 {
+			if store.query.AgentID != "agent-1" || store.query.Limit != 100 || !store.query.Newest {
 				t.Errorf("unexpected query: %+v", store.query)
+			}
+			if len(store.query.MetricTypes) != 1 || store.query.MetricTypes[0] != int16(pbt.MetricType_METRIC_TYPE_CPU_UTILIZATION) {
+				t.Errorf("unexpected metric types: %+v", store.query.MetricTypes)
+			}
+			if len(store.query.Series) != 0 || len(received.Notices) != 0 {
+				t.Errorf("unexpected series or notices: %+v notices=%v", store.query.Series, received.Notices)
 			}
 			if received.Source != "database" || len(received.Points) != 1 || received.Points[0].MetricType != "METRIC_TYPE_CPU_UTILIZATION" || received.Points[0].DeviceID != "system" {
 				t.Errorf("unexpected points: %+v", received)
@@ -97,6 +103,16 @@ func TestAnalysisRoutesValidatePeriods(t *testing.T) {
 				t.Errorf("%s %s: got %d, want 400", route, body, response.Code)
 			}
 		}
+	}
+}
+
+func TestAnalyzeRejectsPairWithoutSeriesKey(t *testing.T) {
+	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(true, "http://localhost:8000", time.Second, 10), nil)
+	server.store = &testMetricStore{}
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/agents/agent-1/analyze", strings.NewReader(`{"pairs":[["cpu","power"]]}`)))
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("got status %d, want 400", response.Code)
 	}
 }
 

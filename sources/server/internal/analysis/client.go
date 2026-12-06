@@ -38,9 +38,10 @@ type Options struct {
 }
 
 type Request struct {
-	Source  string  `json:"source"`
-	Points  []Point `json:"points"`
-	Options Options `json:"options"`
+	Source  string   `json:"source"`
+	Points  []Point  `json:"points"`
+	Options Options  `json:"options"`
+	Notices []string `json:"notices,omitempty"`
 }
 
 type Client struct {
@@ -93,6 +94,9 @@ func (c *Client) post(ctx context.Context, path, accept string, req Request) ([]
 	}
 	if req.Options.SMAPeriod < 1 || req.Options.EMAPeriod < 1 {
 		return nil, ErrInvalidRequest
+	}
+	if req.Options.Pairs == nil {
+		req.Options.Pairs = [][2]string{}
 	}
 
 	body, err := json.Marshal(req)
