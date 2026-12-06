@@ -28,7 +28,7 @@ uv run volta-analyze "/var/lib/volta/dumps/dump_2026-12-06 18:29:00.123456789.cs
 uv run volta-analyze dump.csv --pair \
   METRIC_TYPE_CPU_UTILIZATION@system,METRIC_TYPE_CPU_POWER_PACKAGE@cpu=0/0
 uv run volta-analyze dump.csv --sma-period 20 --ema-period 20 --pdf --output report.pdf
-uv run uvicorn volta_analysis.api:app --host 0.0.0.0 --port 8000
+uv run volta-analysis
 ```
 
 `volta export start` writes each dump in the export directory, `/var/lib/volta/dumps` by default. The file name is `dump_` plus the UTC timestamp, and that timestamp contains a space, so quote the path.

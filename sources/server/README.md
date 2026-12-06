@@ -158,7 +158,7 @@ retention_days = 30
 Analysis stays off until you set `analysis.enabled = true`. Start the sidecar before the server when you do. From `sources/analysis`:
 
 ```bash
-uv run uvicorn volta_analysis.api:app --host 127.0.0.1 --port 8000
+HOST=127.0.0.1 uv run volta-analysis
 ```
 
 Then apply migrations and run:
