@@ -7,10 +7,13 @@ import type { LiveSeries } from "@/stores/metrics-store";
 interface LiveChartProps {
   series: LiveSeries;
   height?: number;
+  /** Overrides the live buffer, used by the history view. */
+  times?: number[];
+  values?: number[];
 }
 
 /** Live metric detail chart for a single series. */
-export function LiveChart({ series, height = 260 }: LiveChartProps) {
+export function LiveChart({ series, height = 260, times, values }: LiveChartProps) {
   const color = CATEGORY_COLOR[series.category];
   const meta = getMetricMeta(series.type);
 
@@ -25,8 +28,8 @@ export function LiveChart({ series, height = 260 }: LiveChartProps) {
   return (
     <DetailedChart
       key={series.key}
-      times={series.times}
-      values={series.values}
+      times={times ?? series.times}
+      values={values ?? series.values}
       color={color}
       label={series.label}
       formatValue={formatValue}
