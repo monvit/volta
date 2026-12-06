@@ -3,6 +3,7 @@ import { ArrowsLeftRightIcon, DatabaseIcon, UsersIcon } from "@phosphor-icons/re
 import { fetchAgentMetrics, MetricsUnavailableError } from "@/api/client";
 import { ComparisonChart } from "@/components/charts/comparison-chart";
 import { ComparisonSummaryTable } from "@/components/charts/comparison-summary-table";
+import { EnergyDelayScores } from "@/components/charts/energy-delay-scores";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,7 @@ import {
   toRFC3339,
   type RawPoint,
 } from "@/lib/compare";
+import { isPowerMetric } from "@/lib/energy";
 import { formatMetricValue, getMetricMeta } from "@/lib/metrics";
 import { MetricType } from "@/proto/gen/types/metric_pb";
 import { useAgents, useSelectedAgentId } from "@/stores/agent-store";
@@ -108,6 +110,7 @@ export function ComparePage() {
   const [summaryInput, setSummaryInput] = useState<
     { label: string; color: string; xs: number[]; ys: number[] }[]
   >([]);
+  const [loadedMetric, setLoadedMetric] = useState<MetricType | null>(null);
   const [timeAxis, setTimeAxis] = useState(false);
 
   useEffect(() => {
@@ -154,6 +157,7 @@ export function ComparePage() {
       aligned: ReturnType<typeof alignOnX>,
       meta: { label: string; color: string; xs: number[]; ys: number[] }[],
       useTimeAxis: boolean,
+      metric: MetricType,
     ) => {
       setChartX(aligned.x);
       setChartSeries(
@@ -164,6 +168,7 @@ export function ComparePage() {
         })),
       );
       setSummaryInput(meta);
+      setLoadedMetric(metric);
       setTimeAxis(useTimeAxis);
     },
     [],
@@ -173,6 +178,7 @@ export function ComparePage() {
     setChartX([]);
     setChartSeries([]);
     setSummaryInput([]);
+    setLoadedMetric(null);
   }, []);
 
   const loadTimeShiftHistory = useCallback(async () => {
@@ -235,7 +241,7 @@ export function ComparePage() {
           ys: relB.ys,
         },
       ];
-      applyAligned(aligned, meta, false);
+      applyAligned(aligned, meta, false, metricType);
     } catch (err) {
       if (err instanceof MetricsUnavailableError) {
         setDbNotice(err.message);
@@ -290,7 +296,7 @@ export function ComparePage() {
         ys: relB.ys,
       },
     ];
-    applyAligned(aligned, meta, false);
+    applyAligned(aligned, meta, false, metricType);
     setLiveNotice("Using the rolling live buffer — no database required.");
   }, [liveSeries, metricType, applyAligned, clearChart]);
 
@@ -344,7 +350,7 @@ export function ComparePage() {
         xs: slices[i].xs,
         ys: slices[i].ys,
       }));
-      applyAligned(aligned, meta, true);
+      applyAligned(aligned, meta, true, metricType);
     } catch (err) {
       if (err instanceof MetricsUnavailableError) {
         setDbNotice(err.message);
@@ -650,7 +656,10 @@ export function ComparePage() {
           </p>
         )}
         {summaryRows.length > 0 && (
-          <ComparisonSummaryTable rows={summaryRows} metricType={metricType} />
+          <ComparisonSummaryTable rows={summaryRows} metricType={loadedMetric ?? metricType} />
+        )}
+        {loadedMetric != null && isPowerMetric(loadedMetric) && summaryInput.length > 0 && (
+          <EnergyDelayScores metricType={loadedMetric} series={summaryInput} />
         )}
       </Card>
     </div>
