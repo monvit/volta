@@ -20,16 +20,20 @@ Full description of computations, parameters, warnings and mathematical limits i
 
 ## Running
 
+Requires Python 3.12 or newer and `uv`.
+
 ```bash
 uv sync --frozen
-uv run volta-analyze ../agent/build/dump_2026-....csv --json
+uv run volta-analyze "/var/lib/volta/dumps/dump_2026-12-06 18:29:00.123456789.csv" --json
 uv run volta-analyze dump.csv --pair \
-  METRIC_TYPE_CPU_UTILIZATION@system,METRIC_TYPE_CPU_POWER_PACKAGE@system
+  METRIC_TYPE_CPU_UTILIZATION@system,METRIC_TYPE_CPU_POWER_PACKAGE@cpu=0/0
 uv run volta-analyze dump.csv --sma-period 20 --ema-period 20 --pdf --output report.pdf
 uv run uvicorn volta_analysis.api:app --host 0.0.0.0 --port 8000
 ```
 
-The agent's CSV has a `metric_type;device_id;timestamp;value` header (`;` despite the `.csv` extension), timestamps in nanoseconds, and enum names from `sources/proto/types/metric.proto`. The Go server maps the numeric `metric_type` from the database to the same names before sending to the sidecar.
+`volta export start` writes each dump in the export directory, `/var/lib/volta/dumps` by default. The file name is `dump_` plus the UTC timestamp, and that timestamp contains a space, so quote the path.
+
+The CSV has a `metric_type;device_id;timestamp;value` header (`;` despite the `.csv` extension), timestamps in nanoseconds, and enum names from `sources/proto/types/metric.proto`. A dump records a CPU as `cpu=<socket>/<core>` (`cpu=0/0`). The database stores that same CPU as `cpu:s0` when the core index is 0, and as `cpu:s<socket>-c<core>` otherwise (`cpu:s0-c2`). Samples with no device use `system` on both sides. Other devices differ the same way: a dump uses `gpu=…`, `disk=…`, and `net_ifindex=…`; the database uses `gpu:…`, `disk:…`, and `net:ifindex…`. Use the device ids from that file in `--pair`. The Go server maps the numeric `metric_type` to the enum name and sends the stored device id to the sidecar.
 
 ## Output
 

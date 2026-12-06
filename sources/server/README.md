@@ -83,11 +83,17 @@ origins = ["http://localhost:5173"]
  
 [log]
 level = "info"
+
+[analysis]
+enabled = false
+url = "http://localhost:8000"
+timeout = 20
+max_rows = 100000
 ```
 
 ## Database (TimescaleDB)
 
-Metric persistence is optional and disabled by default. When enabled, the server writes incoming agent batches to a TimescaleDB hypertable named `metrics` and serves historical data from `GET /api/agents/{id}/metrics`. With `analysis.enabled = true` it can also compute statistics, rollups, anomalies, correlations and regressions over that history via `POST /api/agents/{id}/analyze`; the computation itself runs in the Python Analysis sidecar. Without a database or with analysis disabled the endpoint returns `503`.
+Metric persistence is optional and disabled by default. When enabled, the server writes incoming agent batches to a TimescaleDB hypertable named `metrics` and serves historical data from `GET /api/agents/{id}/metrics`. With `analysis.enabled = true` it can also compute statistics, rollups, anomalies, correlations and regressions over that history via `POST /api/agents/{id}/analyze`, or return a PDF from `POST /api/agents/{id}/report`. The computation itself runs in the Python Analysis sidecar. Without a database or with analysis disabled, these endpoints return `503`.
 
 The server never runs migrations on startup. It refuses to start if the schema has pending migrations, so apply them explicitly before starting.
 
@@ -99,7 +105,7 @@ The repository ships a `docker-compose.yml` with four services: `timescaledb`, a
 docker compose up -d --build
 ```
 
-Compose starts TimescaleDB, waits for it to become healthy, applies migrations, waits for the analysis sidecar to become healthy, then starts the server with the database and analysis enabled. Ports: `5000` (gRPC) and `8080` (HTTP). Data is kept in the `volta_timescale` volume. The sidecar is reachable inside the Compose network only, at `http://analysis:8000`.
+TimescaleDB and the analysis sidecar start first. Migrations run after TimescaleDB is healthy. The server starts after migrations succeed and the sidecar is healthy, with the database and analysis enabled. Ports: `5000` (gRPC) and `8080` (HTTP). Data is kept in the `volta_timescale` volume. The sidecar is reachable inside the Compose network only, at `http://analysis:8000`.
 
 ```bash
 # status / logs
@@ -147,6 +153,12 @@ dsn = "postgres://volta:volta@localhost:5432/volta?sslmode=disable"
 max_conns = 8
 max_idle = 2
 retention_days = 30
+```
+
+Analysis stays off until you set `analysis.enabled = true`. Start the sidecar before the server when you do. From `sources/analysis`:
+
+```bash
+uv run uvicorn volta_analysis.api:app --host 127.0.0.1 --port 8000
 ```
 
 Then apply migrations and run:
@@ -211,10 +223,11 @@ curl -s "http://localhost:8080/api/agents/11111111-1111-1111-1111-111111111111/m
 | `GET /api/agents` | List currently connected agents. |
 | `GET /api/agents/{id}/metrics` | Query stored metrics for a time range. |
 | `POST /api/agents/{id}/analyze` | Analyse stored metrics via the Analysis sidecar. |
+| `POST /api/agents/{id}/report` | Same request as analyse; response is a PDF (`report.pdf`). |
 | `POST /api/agents/{id}/stream` | Instruct an agent to start streaming metrics. |
 | `POST /api/agents/{id}/send` | Instruct an agent to send a one-off metric batch. *(not yet implemented)* |
 
-`POST /api/agents/{id}/analyze` accepts an optional JSON body:
+`POST /api/agents/{id}/analyze` and `POST /api/agents/{id}/report` accept an optional JSON body:
 
 ```json
 {
@@ -224,13 +237,15 @@ curl -s "http://localhost:8080/api/agents/11111111-1111-1111-1111-111111111111/m
   "bucket_seconds": 60,
   "sigma": 3.0,
   "min_points": 8,
+  "sma_period": 10,
+  "ema_period": 10,
   "pairs": [
-    ["METRIC_TYPE_CPU_UTILIZATION@system", "METRIC_TYPE_CPU_POWER_PACKAGE@system"]
+    ["METRIC_TYPE_CPU_UTILIZATION@system", "METRIC_TYPE_CPU_POWER_PACKAGE@cpu:s0"]
   ]
 }
 ```
 
-The response is the Analysis sidecar's JSON result, passed through unchanged.
+`sma_period` and `ema_period` count samples and default to 10. A pair uses the device id stored in the database (`cpu:s0` for package power on socket 0), not the dump text (`cpu=0/0`). Analyse returns the sidecar JSON unchanged. Report returns `application/pdf`.
 
 ### WebSocket
 
