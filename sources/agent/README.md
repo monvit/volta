@@ -118,32 +118,36 @@ Unknown top-level keys are ignored with a warning.
 
 ### Build distribution packages
 
-From the repository root, use the flake's Docker-backed builders to compile
-against the target distribution's toolchain and shared libraries (rather than
-embedding `/nix/store` paths in the package):
+From the repository root, build the package inside a Docker container for the
+distribution you want to install it on. The container's compiler and shared
+libraries are what end up in the binary, so it does not refer to `/nix/store`.
+Debian 13 is written to `sources/agent/build/`, and Ubuntu 26.04 to
+`sources/agent/build-ubuntu-26.04/`. Pass another directory as the first
+argument when you want the `.deb` somewhere else. Your user needs a running
+Docker daemon. The `nix run` forms are the same scripts, with `docker`, `git`,
+and `coreutils` added to `PATH`.
 
 ```bash
-nix run .#build-agent-deb      # Debian 13; output: sources/agent/build/
-nix run .#build-agent-ubuntu   # Ubuntu 26.04; output: sources/agent/build-ubuntu-26.04/
-```
-
-Docker and an accessible Docker daemon are required. For example, to build an
-Ubuntu 24.04 package with the shared builder, override its image and output
-suffix:
-
-```bash
-VOLTA_BUILD_IMAGE=ubuntu:24.04 \
-VOLTA_OUTPUT_SUFFIX=-ubuntu-24.04 \
+bash scripts/build-agent-deb.sh
+bash scripts/build-agent-ubuntu.sh
 nix run .#build-agent-deb
+nix run .#build-agent-ubuntu
 ```
 
-The package builders accept an alternate output directory as their first
-argument. See the [Debian builder](../../nix/packages/build-agent-deb/README.md)
-and [Ubuntu builder](../../nix/packages/build-agent-ubuntu/README.md) for
-output details. The [agent package workflow](../../.github/workflows/agent_packages.yml)
-builds both targets, installs each package in a systemd-enabled container, and
-checks installed paths and the service unit. Pushes to `main` publish the tested
-packages as GitHub Release assets.
+There is no Ubuntu 24.04 script, and CI does not build that release. Point the
+Debian script at its image if you need a package for it:
+
+```bash
+VOLTA_BUILD_IMAGE=ubuntu:24.04 VOLTA_OUTPUT_SUFFIX=-ubuntu-24.04 \
+  bash scripts/build-agent-deb.sh
+```
+
+The [package workflow](../../.github/workflows/agent_packages.yml) builds the
+Debian 13 and Ubuntu 26.04 packages, installs each one in a systemd container,
+and publishes both as GitHub Release assets on pushes to `main`. See the
+[Debian builder](../../nix/packages/build-agent-deb/README.md) and
+[Ubuntu builder](../../nix/packages/build-agent-ubuntu/README.md) for the same
+commands from the point of view of each package.
 
 For manual CPack builds, run on the target distribution and use its native
 development libraries (rather than the vcpkg CMake preset) so the package's
@@ -162,7 +166,7 @@ defaults to the project version, and the distro tag defaults to the build
 host's `/etc/os-release` when omitted. The resulting filename and Debian
 package version include a packaging revision and distro tag, for example
 `volta-agent_0.1.0-1~deb13_amd64.deb`. The package installs `voltad`, the
-`volta` CLI hardlink, the systemd unit, and the sysusers definition. On
+`volta` CLI symlink, the systemd unit, and the sysusers definition. On
 installation its post-install script creates the `volta` service account/group
 and adds the invoking user (identified through `SUDO_USER` or `PKEXEC_UID`) to
 the `volta` group. If installing directly as root without either variable,

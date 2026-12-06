@@ -10,6 +10,6 @@ pkgs.writeShellApplication {
   text = ''
     export VOLTA_BUILD_IMAGE=ubuntu:26.04
     export VOLTA_OUTPUT_SUFFIX=-ubuntu-26.04
-    ${builtins.readFile ../build-agent-deb/build.sh}
+    ${builtins.readFile ../../../scripts/build-agent-deb.sh}
   '';
 }

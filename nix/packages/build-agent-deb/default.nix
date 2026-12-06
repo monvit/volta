@@ -7,5 +7,5 @@ pkgs.writeShellApplication {
     git
     coreutils
   ];
-  text = builtins.readFile ./build.sh;
+  text = builtins.readFile ../../../scripts/build-agent-deb.sh;
 }

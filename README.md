@@ -66,16 +66,6 @@ nix develop .#dashboard   # Node.js and Vite+ tools
 nix run .#stack           # Local stack: database, migrator, server, agent, dashboard
 ```
 
-The Debian and Ubuntu agent packages are built in Docker containers to use
-the target distribution's toolchain and shared libraries:
-
-```bash
-nix run .#build-agent-deb
-nix run .#build-agent-ubuntu
-```
-
-Docker and an accessible daemon are required for these package builders. Their output locations and alternate build options are documented in [`nix/packages`](nix/packages).
-
 ### 4. Git Hooks (Optional)
 
 ```bash

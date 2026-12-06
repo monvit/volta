@@ -15,9 +15,12 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_L
     message(FATAL_ERROR "GCC 13+ required (found ${CMAKE_CXX_COMPILER_VERSION})")
 endif()
 
-# Apply Debian's recommended compiler/linker hardening flags when available.
-if(UNIX AND NOT APPLE)
+# Release and RelWithDebInfo only. dpkg-buildflags prints a shell string;
+# SHELL: splits it. -O* is dropped because the build type already sets it.
+if(UNIX AND NOT APPLE AND
+   (CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo"))
     set(_debian_cxxflags_result 1)
+    set(_debian_cppflags_result 1)
     set(_debian_ldflags_result 1)
     find_program(DPKG_BUILDFLAGS_EXECUTABLE dpkg-buildflags)
     if(DPKG_BUILDFLAGS_EXECUTABLE)
@@ -28,6 +31,12 @@ if(UNIX AND NOT APPLE)
             RESULT_VARIABLE _debian_cxxflags_result
         )
         execute_process(
+            COMMAND "${DPKG_BUILDFLAGS_EXECUTABLE}" --get CPPFLAGS
+            OUTPUT_VARIABLE _debian_cppflags
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _debian_cppflags_result
+        )
+        execute_process(
             COMMAND "${DPKG_BUILDFLAGS_EXECUTABLE}" --get LDFLAGS
             OUTPUT_VARIABLE _debian_ldflags
             OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -36,21 +45,24 @@ if(UNIX AND NOT APPLE)
     endif()
 
     if(DPKG_BUILDFLAGS_EXECUTABLE AND
-       _debian_cxxflags_result EQUAL 0 AND _debian_ldflags_result EQUAL 0)
+       _debian_cxxflags_result EQUAL 0 AND
+       _debian_cppflags_result EQUAL 0 AND
+       _debian_ldflags_result EQUAL 0)
         message(STATUS "Using dpkg-buildflags for compiler/linker hardening")
+        string(REGEX REPLACE "(^| )-O(0|1|2|3|s|g|fast)( |$)" " " _debian_cxxflags
+               "${_debian_cxxflags}")
     else()
         message(STATUS "dpkg-buildflags unavailable; using baseline hardening flags")
         set(_debian_cxxflags
-            "-O2 -D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wformat -Werror=format-security")
-        set(_debian_ldflags "-Wl,-z,relro -Wl,-z,now")
+            "-D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wformat -Werror=format-security")
+        set(_debian_cppflags "")
+        set(_debian_ldflags "-Wl,-z,relro")
     endif()
 
-    separate_arguments(_debian_cxxflags_list NATIVE_COMMAND "${_debian_cxxflags}")
-    separate_arguments(_debian_ldflags_list NATIVE_COMMAND "${_debian_ldflags}")
-    string(JOIN " " _debian_cxxflags_string ${_debian_cxxflags_list})
-    string(JOIN " " _debian_ldflags_string ${_debian_ldflags_list})
-    string(APPEND CMAKE_CXX_FLAGS " ${_debian_cxxflags_string}")
-    string(APPEND CMAKE_EXE_LINKER_FLAGS " ${_debian_ldflags_string}")
+    string(STRIP "${_debian_cxxflags} ${_debian_cppflags}" _debian_compile)
+    string(STRIP "${_debian_ldflags} -Wl,-z,now" _debian_link)
+    add_compile_options("SHELL:${_debian_compile}")
+    add_link_options("SHELL:${_debian_link}")
 endif()
 
 # --- Dependencies ---
@@ -163,18 +175,10 @@ set_target_properties(volta PROPERTIES OUTPUT_NAME voltad)
 target_link_libraries(volta PRIVATE volta_lib)
 
 install(TARGETS volta RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-# The daemon and CLI are the same executable. argv[0] selects CLI behavior,
-# so install `volta` as a hardlink to `voltad` rather than a symlink.
-set(VOLTA_HARDLINK_INSTALL_CODE [=[
-    set(_volta_bindir "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_BINDIR@")
-    file(CREATE_LINK "${_volta_bindir}/voltad" "${_volta_bindir}/volta"
-         RESULT _volta_link_result)
-    if(_volta_link_result)
-        message(FATAL_ERROR "Could not create hardlink ${_volta_bindir}/volta -> voltad: ${_volta_link_result}")
-    endif()
-]=])
-string(CONFIGURE "${VOLTA_HARDLINK_INSTALL_CODE}" VOLTA_HARDLINK_INSTALL_CODE @ONLY)
-install(CODE "${VOLTA_HARDLINK_INSTALL_CODE}")
+file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/volta")
+file(CREATE_LINK voltad "${CMAKE_CURRENT_BINARY_DIR}/volta" SYMBOLIC)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/volta"
+    DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES ${CMAKE_SOURCE_DIR}/agent.example.conf
     DESTINATION ${CMAKE_INSTALL_DATADIR}/volta
 )

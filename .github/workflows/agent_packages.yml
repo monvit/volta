@@ -8,6 +8,8 @@ on:
       - 'flake.lock'
       - 'nix/packages/build-agent-deb/**'
       - 'nix/packages/build-agent-ubuntu/**'
+      - 'scripts/build-agent-deb.sh'
+      - 'scripts/build-agent-ubuntu.sh'
       - 'sources/agent/**'
       - 'sources/proto/**'
       - '.github/ci/systemd-smoke.Dockerfile'
@@ -19,6 +21,8 @@ on:
       - 'flake.lock'
       - 'nix/packages/build-agent-deb/**'
       - 'nix/packages/build-agent-ubuntu/**'
+      - 'scripts/build-agent-deb.sh'
+      - 'scripts/build-agent-ubuntu.sh'
       - 'sources/agent/**'
       - 'sources/proto/**'
       - '.github/ci/systemd-smoke.Dockerfile'
@@ -34,22 +38,18 @@ jobs:
         include:
           - distro: debian
             base_image: debian:trixie-slim
-            package_builder: build-agent-deb
+            build_script: scripts/build-agent-deb.sh
             output_dir: sources/agent/build
           - distro: ubuntu
             base_image: ubuntu:26.04
-            package_builder: build-agent-ubuntu
+            build_script: scripts/build-agent-ubuntu.sh
             output_dir: sources/agent/build-ubuntu-26.04
 
     steps:
       - uses: actions/checkout@v7
 
-      - uses: cachix/install-nix-action@v31
-        with:
-          github_access_token: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Build .deb
-        run: nix run ".#${{ matrix.package_builder }}"
+        run: bash ${{ matrix.build_script }} ${{ matrix.output_dir }}
 
       - name: Locate package
         id: package
@@ -114,7 +114,8 @@ jobs:
             bindir=${binary%/*}
             test -x "$bindir/voltad"
             test -x "$bindir/volta"
-            test "$(stat -c %i "$bindir/voltad")" = "$(stat -c %i "$bindir/volta")"
+            test -L "$bindir/volta"
+            test "$(readlink -f "$bindir/volta")" = "$(readlink -f "$bindir/voltad")"
 
             unit=$(dpkg-query --listfiles volta-agent | grep "/systemd/system/volta-agent\\.service$" | head -n 1)
             test -f "$unit"
