@@ -2,16 +2,6 @@
 set -e
 
 if [ "$1" = configure ]; then
-    # CPack can install files under a different prefix than CMake's configured
-    # prefix. Look up the installed paths from dpkg instead of assuming either.
-    volta_binary=$(dpkg-query --listfiles volta-agent | grep '/voltad$' | head -n 1 || true)
-    if [ -z "$volta_binary" ] || [ ! -x "$volta_binary" ]; then
-        echo "volta-agent: could not locate the installed voltad binary" >&2
-        exit 1
-    fi
-    ln -f "$volta_binary" "${volta_binary%/*}/volta"
-
-    # Create the service account/group from the package's sysusers definition.
     sysusers_file=$(dpkg-query --listfiles volta-agent | grep '/sysusers.d/volta.conf$' | head -n 1 || true)
     if command -v systemd-sysusers >/dev/null 2>&1 && [ -n "$sysusers_file" ]; then
         systemd-sysusers "$sysusers_file"
