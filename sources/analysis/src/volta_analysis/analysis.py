@@ -99,10 +99,11 @@ def run(request: AnalysisRequest) -> AnalysisResult:
     for stats in result.series:
         if "POWER" in stats.metric_type:
             key = series_key(stats.metric_type, stats.device_id)
-            duration_sec = series_duration_seconds(grouped[key])
-            result.energy_delays.append(
-                compute_energy_delay(stats, duration_sec, options.alpha, options.beta)
-            )
+            score = compute_energy_delay(stats, grouped[key], options.alpha, options.beta)
+            if score is None:
+                result.warnings.append(f"{key}: power gap too large, energy-delay undefined")
+                continue
+            result.energy_delays.append(score)
 
     return result
 
@@ -237,18 +238,59 @@ def delta_tone(pct: float | None) -> str:
     return "neutral"
 
 
-def series_duration_seconds(points: list[Point]) -> float:
-    finite = [point for point in points if math.isfinite(point.value)]
-    if len(finite) < 2:
-        return 0.0
-    return max(0.0, (finite[-1].timestamp_ns - finite[0].timestamp_ns) / 1_000_000_000)
+INTERVAL_AVERAGE_METRICS = frozenset(
+    {"METRIC_TYPE_CPU_POWER_PACKAGE", "METRIC_TYPE_CPU_POWER_CORES"}
+)
+
+
+def integrate_power(points: list[Point], interval_average: bool) -> tuple[float, float] | None:
+    """Integrate power (W) over time, returning (energy J, duration s).
+
+    CPU package/core samples from RAPL are already the average watts over
+    the interval since the previous sample, so each step contributes
+    ``right * dt``. Other power samples are instantaneous readings, so each
+    step is a trapezoid ``0.5 * (left + right) * dt``; this makes the mean
+    power time-weighted for irregularly spaced samples instead of a plain
+    arithmetic mean of the readings.
+
+    A step longer than twice the median step is a gap: the stored watts do
+    not describe the hole, so interpolating across it would invent energy.
+    Returns None for such series instead of a fabricated score.
+    """
+    finite = sorted(
+        (point for point in points if math.isfinite(point.value)),
+        key=lambda point: point.timestamp_ns,
+    )
+    steps: list[tuple[float, float, float]] = []
+    for left, right in zip(finite, finite[1:], strict=False):
+        dt = (right.timestamp_ns - left.timestamp_ns) / 1_000_000_000
+        if dt > 0:
+            steps.append((left.value, right.value, dt))
+    if not steps:
+        return 0.0, 0.0
+
+    ordered = sorted(dt for _, _, dt in steps)
+    median_step = ordered[len(ordered) // 2]
+    if any(dt > 2 * median_step for _, _, dt in steps):
+        return None
+
+    energy = sum(
+        right * dt if interval_average else 0.5 * (left + right) * dt for left, right, dt in steps
+    )
+    duration_sec = sum(dt for _, _, dt in steps)
+    return energy, duration_sec
 
 
 def compute_energy_delay(
-    series_stats: SeriesStats, duration_sec: float, alpha: float, beta: float
-) -> EnergyDelayScore:
-    mean = series_stats.mean
-    if mean <= 0 or duration_sec <= 0:
+    series_stats: SeriesStats, points: list[Point], alpha: float, beta: float
+) -> EnergyDelayScore | None:
+    integrated = integrate_power(
+        points, interval_average=series_stats.metric_type in INTERVAL_AVERAGE_METRICS
+    )
+    if integrated is None:
+        return None
+    energy, duration_sec = integrated
+    if energy <= 0 or duration_sec <= 0:
         return EnergyDelayScore(
             metric_type=series_stats.metric_type,
             device_id=series_stats.device_id,
@@ -256,7 +298,6 @@ def compute_energy_delay(
             ed2p=0.0,
             eds=0.0,
         )
-    energy = mean * duration_sec
     edp = energy * duration_sec
     ed2p = energy * (duration_sec**2)
     eds = alpha * edp + beta * ed2p

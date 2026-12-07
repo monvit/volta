@@ -272,7 +272,7 @@ def test_missing_baseline_is_reported() -> None:
     assert result.warnings == ["baseline not found: missing@system"]
 
 
-def test_energy_delay_uses_observed_duration_and_standard_products() -> None:
+def test_energy_delay_interval_average_uses_later_sample_per_step() -> None:
     points = [
         Point(
             metric_type="METRIC_TYPE_CPU_POWER_PACKAGE",
@@ -292,6 +292,58 @@ def test_energy_delay_uses_observed_duration_and_standard_products() -> None:
     )
 
     score = result.energy_delays[0]
-    assert score.edp == pytest.approx(320.0)
-    assert score.ed2p == pytest.approx(1280.0)
-    assert score.eds == pytest.approx(480.0)
+    assert score.edp == pytest.approx(400.0)
+    assert score.ed2p == pytest.approx(1600.0)
+    assert score.eds == pytest.approx(600.0)
+
+
+def test_energy_delay_trapezoid_time_weights_irregular_samples() -> None:
+    points = [
+        Point(
+            metric_type="METRIC_TYPE_GPU_POWER",
+            device_id="gpu:0",
+            timestamp_ns=timestamp_ns,
+            value=value,
+        )
+        for timestamp_ns, value in [(0, 0.0), (1_000_000_000, 10.0), (3_000_000_000, 10.0)]
+    ]
+
+    result = run(AnalysisRequest(source="database", points=points))
+
+    score = result.energy_delays[0]
+    assert score.edp == pytest.approx(75.0)
+    assert score.ed2p == pytest.approx(225.0)
+    assert score.eds == pytest.approx(75.0)
+
+
+def test_energy_delay_refuses_to_interpolate_across_gap() -> None:
+    points = [
+        Point(
+            metric_type="METRIC_TYPE_GPU_POWER",
+            device_id="gpu:0",
+            timestamp_ns=index * 1_000_000_000 if index < 3 else 100_000_000_000,
+            value=10.0,
+        )
+        for index in range(4)
+    ]
+
+    result = run(AnalysisRequest(source="database", points=points))
+
+    assert result.energy_delays == []
+    assert any("power gap too large" in warning for warning in result.warnings)
+
+
+def test_energy_delay_single_sample_scores_zero() -> None:
+    points = [
+        Point(
+            metric_type="METRIC_TYPE_GPU_POWER",
+            device_id="gpu:0",
+            timestamp_ns=1_000_000_000,
+            value=10.0,
+        )
+    ]
+
+    result = run(AnalysisRequest(source="database", points=points))
+
+    score = result.energy_delays[0]
+    assert (score.edp, score.ed2p, score.eds) == (0.0, 0.0, 0.0)
