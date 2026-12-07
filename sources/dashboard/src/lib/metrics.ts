@@ -159,6 +159,15 @@ export function formatMetricValue(type: MetricType, value: number) {
   return getMetricMeta(type).format(value);
 }
 
+export function isPowerMetric(type: MetricType): boolean {
+  return (
+    type === MetricType.CPU_POWER_PACKAGE ||
+    type === MetricType.CPU_POWER_CORES ||
+    type === MetricType.GPU_POWER ||
+    type === MetricType.RAM_POWER
+  );
+}
+
 /** Human label for a decoded {@link DeviceID} oneof, e.g. "CPU 0:3" or "GPU 0000:01:00.0". */
 export function formatDeviceId(device?: DeviceID) {
   const d = device?.device;

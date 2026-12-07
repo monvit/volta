@@ -26,6 +26,13 @@ class Point(BaseModel):
     value: float
 
 
+class EnergyBaseline(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    energy_j: float = Field(gt=0, allow_inf_nan=False)
+    duration_sec: float = Field(gt=0, allow_inf_nan=False)
+
+
 class AnalysisOptions(BaseModel):
     bucket_seconds: int = Field(default=60, ge=1)
     sigma: float = Field(default=3.0, gt=0)
@@ -33,6 +40,9 @@ class AnalysisOptions(BaseModel):
     pairs: list[tuple[str, str]] = Field(default_factory=list)
     sma_period: int = Field(default=10, ge=1, strict=True)
     ema_period: int = Field(default=10, ge=1, strict=True)
+    baseline_key: str | None = None
+    eds_k: float | None = Field(default=None, gt=1, allow_inf_nan=False)
+    energy_baselines: dict[str, EnergyBaseline] = Field(default_factory=dict)
 
 
 class AnalysisRequest(BaseModel):
@@ -53,6 +63,7 @@ class SeriesStats(BaseModel):
     mean: float
     median: float
     stddev: float
+    delta_mean_pct: float | None = None
 
 
 class RollupPoint(BaseModel):
@@ -106,6 +117,19 @@ class Regression(BaseModel):
     n: int
 
 
+class EnergyDelayScore(BaseModel):
+    metric_type: str
+    device_id: str
+    energy_j: float
+    duration_sec: float
+    mean_power_w: float
+    edp: float
+    ed2p: float
+    eds: float | None = None
+    alpha: float | None = None
+    beta: float | None = None
+
+
 class AnalysisResult(BaseModel):
     source: Source
     generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
@@ -115,4 +139,5 @@ class AnalysisResult(BaseModel):
     anomalies: list[Anomaly] = Field(default_factory=list)
     correlations: list[Correlation] = Field(default_factory=list)
     regressions: list[Regression] = Field(default_factory=list)
+    energy_delays: list[EnergyDelayScore] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)

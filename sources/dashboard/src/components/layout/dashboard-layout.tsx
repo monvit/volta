@@ -13,7 +13,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { AgentSelector } from "@/features/agents/agent-selector";
-import { AnalysisView } from "@/features/analysis/analysis-view";
 import { useMetricStream } from "@/features/metrics/use-metric-stream";
 import { cn } from "@/lib/utils";
 import { useSelectedAgentId } from "@/stores/agent-store";
@@ -24,8 +23,7 @@ import { useSidebarCollapsed, useUiActions, useView, type View } from "@/stores/
 const VIEW_TITLE: Record<View, string> = {
   dashboard: "Live Dashboard",
   detail: "Metric Detail",
-  analysis: "Analysis",
-  compare: "Compare",
+  compare: "Analyze",
 };
 
 const STREAM_LABEL: Record<StreamStatus, string> = {
@@ -92,16 +90,7 @@ function Sidebar() {
           onClick={() => setView("compare")}
         >
           <ArrowsLeftRightIcon className="size-4" />
-          {!collapsed && <span>Compare</span>}
-        </Button>
-        <Button
-          variant={view === "analysis" ? "secondary" : "outline"}
-          size="sm"
-          className={cn("justify-start", collapsed && "justify-center px-0")}
-          onClick={() => setView("analysis")}
-        >
-          <ChartLineIcon className="size-4" />
-          {!collapsed && <span>Analysis</span>}
+          {!collapsed && <span>Analyze</span>}
         </Button>
       </nav>
 
@@ -175,9 +164,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
             <ModeToggle />
           </div>
         </header>
-        <main className="flex-1 overflow-y-auto p-6">
-          {view === "analysis" ? <AnalysisView /> : children}
-        </main>
+        <main className="flex-1 overflow-y-auto p-6">{children}</main>
       </div>
     </div>
   );
