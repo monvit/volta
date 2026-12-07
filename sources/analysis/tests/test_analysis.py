@@ -391,9 +391,7 @@ def test_energy_delay_eds_is_none_when_explicit_baselines_miss_series() -> None:
             options=AnalysisOptions(
                 eds_k=2.0,
                 energy_baselines={
-                    "METRIC_TYPE_GPU_POWER@gpu:1": EnergyBaseline(
-                        energy_j=30.0, duration_sec=3.0
-                    )
+                    "METRIC_TYPE_GPU_POWER@gpu:1": EnergyBaseline(energy_j=30.0, duration_sec=3.0)
                 },
             ),
         )
