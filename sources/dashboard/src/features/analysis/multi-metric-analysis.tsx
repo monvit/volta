@@ -144,11 +144,11 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
 
   const canRun = Boolean(
     agentId &&
-      selectedSeries.length >= 2 &&
-      periodsValid &&
-      sigmaValid &&
-      bucketValid &&
-      customRangeValid,
+    selectedSeries.length >= 2 &&
+    periodsValid &&
+    sigmaValid &&
+    bucketValid &&
+    customRangeValid,
   );
 
   const onRun = async (operation: "analysis" | "report") => {

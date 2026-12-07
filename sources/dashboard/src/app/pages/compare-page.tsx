@@ -1,20 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  ArrowsLeftRightIcon,
-  ChartLineIcon,
-  DatabaseIcon,
-  UsersIcon,
-} from "@phosphor-icons/react";
+import { ArrowsLeftRightIcon, ChartLineIcon, DatabaseIcon, UsersIcon } from "@phosphor-icons/react";
 import {
   fetchAgentMetrics,
   fetchAnalysisReport,
   MetricsUnavailableError,
   runAnalysis,
 } from "@/api/client";
-import {
-  AnalysisResultsPanel,
-  type AnalysisRun,
-} from "@/components/charts/analysis-results-panel";
+import { AnalysisResultsPanel, type AnalysisRun } from "@/components/charts/analysis-results-panel";
 import { ComparisonChart } from "@/components/charts/comparison-chart";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -58,11 +50,7 @@ import { MetricType } from "@/proto/gen/types/metric_pb";
 import { useAgents, useSelectedAgentId } from "@/stores/agent-store";
 import { useBaseUrl } from "@/stores/connection-store";
 import { useSeries } from "@/stores/metrics-store";
-import {
-  useCompareInitialSeriesKey,
-  useCompareMode,
-  useUiActions,
-} from "@/stores/ui-store";
+import { useCompareInitialSeriesKey, useCompareMode, useUiActions } from "@/stores/ui-store";
 
 type MultiWindowPreset = "15m" | "1h" | "6h" | "custom";
 
@@ -733,14 +721,18 @@ export function ComparePage() {
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={() => applyTimeShiftRange(presetTimeShift(WINDOW_MS["15m"], Date.now()))}
+                    onClick={() =>
+                      applyTimeShiftRange(presetTimeShift(WINDOW_MS["15m"], Date.now()))
+                    }
                   >
                     Last 15m vs Previous 15m
                   </Button>
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={() => applyTimeShiftRange(presetTimeShift(WINDOW_MS["1h"], Date.now()))}
+                    onClick={() =>
+                      applyTimeShiftRange(presetTimeShift(WINDOW_MS["1h"], Date.now()))
+                    }
                   >
                     Last 1h vs Previous 1h
                   </Button>

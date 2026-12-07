@@ -115,4 +115,6 @@ def test_cli_passes_energy_delay_parameters(tmp_path: Path) -> None:
         assert score["duration_sec"] > 0
         assert score["alpha"] == (2.0 - 1.0) / (2.0 * score["energy_j"])
         assert score["beta"] == 1.0 / (2.0 * score["duration_sec"])
-        assert score["eds"] == score["alpha"] * score["energy_j"] + score["beta"] * score["duration_sec"]
+        assert score["eds"] == (
+            score["alpha"] * score["energy_j"] + score["beta"] * score["duration_sec"]
+        )

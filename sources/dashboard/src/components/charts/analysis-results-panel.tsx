@@ -291,9 +291,7 @@ export function AnalysisResultsPanel({
           {hasEdsValues && edsParamSummaries.length > 1 && (
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
               <span className="tabular-nums">
-                {edsParamSummaries
-                  .map((p) => edsParamText(p.alpha, p.beta, p.device))
-                  .join(" | ")}
+                {edsParamSummaries.map((p) => edsParamText(p.alpha, p.beta, p.device)).join(" | ")}
               </span>
             </div>
           )}
@@ -388,9 +386,7 @@ export function AnalysisResultsPanel({
                       <TableCell className={cellClass}>
                         <SeriesLabel color={item.color} label={item.runLabel} />
                       </TableCell>
-                      <TableCell
-                        className={cn(cellClass, "text-muted-foreground tabular-nums")}
-                      >
+                      <TableCell className={cn(cellClass, "text-muted-foreground tabular-nums")}>
                         {formatAnomalyTimestampNs(item.anomaly.timestamp_ns)}
                       </TableCell>
                       <TableCell className={cellClass}>
