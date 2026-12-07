@@ -397,6 +397,7 @@ def render_pdf(result: AnalysisResult, options: AnalysisOptions) -> bytes:
     if options.eds_k is not None:
         params_row += f" | EDS k: {_label(f'{options.eds_k:g}')}"
     report.row(params_row)
+    report.section("Warnings", result.warnings, _label)
     report.section(
         "Series statistics",
         result.series,
@@ -461,6 +462,5 @@ def render_pdf(result: AnalysisResult, options: AnalysisOptions) -> bytes:
         report.row("None")
     for chart in charts:
         report.chart(chart)
-    report.section("Warnings", result.warnings, _label)
     report.canvas.save()
     return output.getvalue()
