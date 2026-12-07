@@ -375,15 +375,28 @@ class _Report:
         self.y -= drawing.height + _LINE_HEIGHT
 
 
+def _format_scaled(value: float, units: tuple[str, ...]) -> str:
+    scaled = value
+    unit = units[0]
+    for candidate in units[1:]:
+        if abs(scaled) < 1000.0:
+            break
+        scaled /= 1000.0
+        unit = candidate
+    return f"{scaled:.6g} {unit}"
+
+
 def render_pdf(result: AnalysisResult, options: AnalysisOptions) -> bytes:
     output = BytesIO()
     report = _Report(output)
     report.row(f"Source: {result.source} | Generated: {result.generated_at.isoformat()}")
-    report.row(
+    params_row = (
         f"SMA period: {_label(str(options.sma_period))} samples | "
-        f"EMA period: {_label(str(options.ema_period))} samples | "
-        f"EDS alpha: {_label(str(options.alpha))}, beta: {_label(str(options.beta))}"
+        f"EMA period: {_label(str(options.ema_period))} samples"
     )
+    if options.eds_k is not None:
+        params_row += f" | EDS k: {_label(f'{options.eds_k:g}')}"
+    report.row(params_row)
     report.section(
         "Series statistics",
         result.series,
@@ -401,6 +414,23 @@ def render_pdf(result: AnalysisResult, options: AnalysisOptions) -> bytes:
             )
         ),
     )
+    if result.energy_delays:
+        report.section(
+            "Energy delay scores",
+            result.energy_delays,
+            lambda item: (
+                f"{_series_label(item.metric_type, item.device_id)}: "
+                f"E={_format_scaled(item.energy_j, ('J', 'kJ', 'MJ', 'GJ'))} "
+                f"P_avg={item.mean_power_w:.6g} W "
+                f"EDP={_format_scaled(item.edp, ('J·s', 'kJ·s', 'MJ·s', 'GJ·s', 'TJ·s'))} "
+                f"ED²P={_format_scaled(item.ed2p, ('J·s²', 'kJ·s²', 'MJ·s²', 'GJ·s²', 'TJ·s²'))}"
+                + (
+                    f" EDS={item.eds:.4g} (alpha={item.alpha:.4g} J^-1, beta={item.beta:.4g} s^-1)"
+                    if item.eds is not None and item.alpha is not None and item.beta is not None
+                    else ""
+                )
+            ),
+        )
     report.section(
         "Anomalies",
         result.anomalies,
@@ -422,14 +452,6 @@ def render_pdf(result: AnalysisResult, options: AnalysisOptions) -> bytes:
             f"y={_label(item.y)} vs x={_label(item.x)}: "
             f"slope={item.slope:.6g} intercept={item.intercept:.6g} "
             f"R^2={item.r_squared:.4f} n={item.n}"
-        ),
-    )
-    report.section(
-        "Energy delay scores",
-        result.energy_delays,
-        lambda item: (
-            f"{_series_label(item.metric_type, item.device_id)}: "
-            f"EDP={item.edp:.6g} ED²P={item.ed2p:.6g} EDS={item.eds:.6g}"
         ),
     )
     report.section("Moving averages", result.moving_averages, _moving_summary)

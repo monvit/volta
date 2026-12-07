@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"strings"
@@ -28,16 +29,21 @@ type Point struct {
 	Value       float64 `json:"value"`
 }
 
+type EnergyBaseline struct {
+	EnergyJ     float64 `json:"energy_j"`
+	DurationSec float64 `json:"duration_sec"`
+}
+
 type Options struct {
-	BucketSeconds int         `json:"bucket_seconds"`
-	Sigma         float64     `json:"sigma"`
-	MinPoints     int         `json:"min_points"`
-	SMAPeriod     int         `json:"sma_period"`
-	EMAPeriod     int         `json:"ema_period"`
-	Pairs         [][2]string `json:"pairs"`
-	BaselineKey   string      `json:"baseline_key,omitempty"`
-	Alpha         float64     `json:"alpha"`
-	Beta          float64     `json:"beta"`
+	BucketSeconds   int                       `json:"bucket_seconds"`
+	Sigma           float64                   `json:"sigma"`
+	MinPoints       int                       `json:"min_points"`
+	SMAPeriod       int                       `json:"sma_period"`
+	EMAPeriod       int                       `json:"ema_period"`
+	Pairs           [][2]string               `json:"pairs"`
+	BaselineKey     string                    `json:"baseline_key,omitempty"`
+	EDSK            *float64                  `json:"eds_k,omitempty"`
+	EnergyBaselines map[string]EnergyBaseline `json:"energy_baselines,omitempty"`
 }
 
 type Request struct {
@@ -98,8 +104,17 @@ func (c *Client) post(ctx context.Context, path, accept string, req Request) ([]
 	if req.Options.SMAPeriod < 1 || req.Options.EMAPeriod < 1 {
 		return nil, ErrInvalidRequest
 	}
-	if req.Options.Alpha < 0 || req.Options.Beta < 0 {
-		return nil, ErrInvalidRequest
+	if req.Options.EDSK != nil {
+		k := *req.Options.EDSK
+		if math.IsNaN(k) || math.IsInf(k, 0) || k <= 1 {
+			return nil, ErrInvalidRequest
+		}
+	}
+	for _, baseline := range req.Options.EnergyBaselines {
+		if math.IsNaN(baseline.EnergyJ) || math.IsInf(baseline.EnergyJ, 0) || baseline.EnergyJ <= 0 ||
+			math.IsNaN(baseline.DurationSec) || math.IsInf(baseline.DurationSec, 0) || baseline.DurationSec <= 0 {
+			return nil, ErrInvalidRequest
+		}
 	}
 	if req.Options.Pairs == nil {
 		req.Options.Pairs = [][2]string{}

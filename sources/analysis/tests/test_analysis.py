@@ -5,7 +5,13 @@ from pydantic import ValidationError
 
 from volta_analysis.analysis import describe, group_by_series, run
 from volta_analysis.metric_io import parse_csv
-from volta_analysis.model import AnalysisOptions, AnalysisRequest, Point, series_key
+from volta_analysis.model import (
+    AnalysisOptions,
+    AnalysisRequest,
+    EnergyBaseline,
+    Point,
+    series_key,
+)
 
 X = series_key("METRIC_TYPE_CPU_UTILIZATION", "system")
 Y = series_key("METRIC_TYPE_CPU_POWER_PACKAGE", "system")
@@ -287,14 +293,20 @@ def test_energy_delay_interval_average_uses_later_sample_per_step() -> None:
         AnalysisRequest(
             source="database",
             points=points,
-            options=AnalysisOptions(bucket_seconds=60, alpha=0.5, beta=0.25),
+            options=AnalysisOptions(bucket_seconds=60, eds_k=2.0),
         )
     )
 
     score = result.energy_delays[0]
+    # Steps: 20W * 2s + 30W * 2s = 100 J over 4s
+    assert score.energy_j == pytest.approx(100.0)
+    assert score.duration_sec == pytest.approx(4.0)
+    assert score.mean_power_w == pytest.approx(25.0)
     assert score.edp == pytest.approx(400.0)
     assert score.ed2p == pytest.approx(1600.0)
-    assert score.eds == pytest.approx(600.0)
+    assert score.alpha == pytest.approx((2.0 - 1.0) / (2.0 * 100.0))
+    assert score.beta == pytest.approx(1.0 / (2.0 * 4.0))
+    assert score.eds == pytest.approx(1.0)
 
 
 def test_energy_delay_trapezoid_time_weights_irregular_samples() -> None:
@@ -311,9 +323,95 @@ def test_energy_delay_trapezoid_time_weights_irregular_samples() -> None:
     result = run(AnalysisRequest(source="database", points=points))
 
     score = result.energy_delays[0]
+    # Steps: 0.5*(0+10)*1 + 0.5*(10+10)*2 = 25 J over 3s
+    assert score.energy_j == pytest.approx(25.0)
+    assert score.duration_sec == pytest.approx(3.0)
+    assert score.mean_power_w == pytest.approx(25.0 / 3.0)
     assert score.edp == pytest.approx(75.0)
     assert score.ed2p == pytest.approx(225.0)
-    assert score.eds == pytest.approx(75.0)
+    assert score.eds is None
+    assert score.alpha is None
+    assert score.beta is None
+
+
+def test_energy_delay_eds_against_explicit_baseline() -> None:
+    points = [
+        Point(
+            metric_type="METRIC_TYPE_CPU_POWER_PACKAGE",
+            device_id="cpu:s0",
+            timestamp_ns=index * 1_000_000_000,
+            value=5.0,
+        )
+        for index in range(11)
+    ]
+
+    baseline = EnergyBaseline(energy_j=100.0, duration_sec=10.0)
+    key = "METRIC_TYPE_CPU_POWER_PACKAGE@cpu:s0"
+
+    at_2 = run(
+        AnalysisRequest(
+            source="database",
+            points=points,
+            options=AnalysisOptions(eds_k=2.0, energy_baselines={key: baseline}),
+        )
+    ).energy_delays[0]
+    assert at_2.energy_j == pytest.approx(50.0)
+    assert at_2.duration_sec == pytest.approx(10.0)
+    assert at_2.alpha == pytest.approx(1.0 / (2.0 * 100.0))
+    assert at_2.beta == pytest.approx(1.0 / (2.0 * 10.0))
+    assert at_2.eds == pytest.approx(0.75)
+
+    at_15 = run(
+        AnalysisRequest(
+            source="database",
+            points=points,
+            options=AnalysisOptions(eds_k=1.5, energy_baselines={key: baseline}),
+        )
+    ).energy_delays[0]
+    assert at_15.alpha == pytest.approx(0.5 / (1.5 * 100.0))
+    assert at_15.beta == pytest.approx(1.0 / (1.5 * 10.0))
+    assert at_15.eds == pytest.approx(5.0 / 6.0)
+
+
+def test_energy_delay_eds_is_none_when_explicit_baselines_miss_series() -> None:
+    points = [
+        Point(
+            metric_type="METRIC_TYPE_GPU_POWER",
+            device_id="gpu:0",
+            timestamp_ns=index * 1_000_000_000,
+            value=10.0,
+        )
+        for index in range(4)
+    ]
+
+    result = run(
+        AnalysisRequest(
+            source="database",
+            points=points,
+            options=AnalysisOptions(
+                eds_k=2.0,
+                energy_baselines={
+                    "METRIC_TYPE_GPU_POWER@gpu:1": EnergyBaseline(
+                        energy_j=30.0, duration_sec=3.0
+                    )
+                },
+            ),
+        )
+    )
+
+    score = result.energy_delays[0]
+    assert score.edp == pytest.approx(90.0)
+    assert score.eds is None
+    assert score.alpha is None
+    assert score.beta is None
+
+
+@pytest.mark.parametrize("value", [1.0, 0.5, 0.0, -2.0])
+def test_eds_k_must_be_greater_than_one(value: float) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        AnalysisOptions.model_validate({"eds_k": value})
+
+    assert exc_info.value.errors()[0]["loc"] == ("eds_k",)
 
 
 def test_energy_delay_refuses_to_interpolate_across_gap() -> None:
@@ -343,7 +441,12 @@ def test_energy_delay_single_sample_scores_zero() -> None:
         )
     ]
 
-    result = run(AnalysisRequest(source="database", points=points))
+    result = run(
+        AnalysisRequest(source="database", points=points, options=AnalysisOptions(eds_k=2.0))
+    )
 
     score = result.energy_delays[0]
-    assert (score.edp, score.ed2p, score.eds) == (0.0, 0.0, 0.0)
+    assert (score.energy_j, score.duration_sec, score.edp, score.ed2p) == (0.0, 0.0, 0.0, 0.0)
+    assert score.eds is None
+    assert score.alpha is None
+    assert score.beta is None

@@ -16,6 +16,11 @@ export function downloadAnalysisReport(blob: Blob, filename = "volta-report.pdf"
   }
 }
 
+export interface EnergyBaseline {
+  energy_j: number;
+  duration_sec: number;
+}
+
 export interface AnalysisRequestPayload {
   from: string;
   to: string;
@@ -26,8 +31,8 @@ export interface AnalysisRequestPayload {
   ema_period: number;
   min_points: number;
   baseline_key?: string;
-  alpha?: number;
-  beta?: number;
+  eds_k?: number;
+  energy_baselines?: Record<string, EnergyBaseline>;
   pairs: [string, string][];
 }
 
@@ -87,9 +92,14 @@ export interface Regression {
 export interface EnergyDelayScore {
   metric_type: string;
   device_id: string;
+  energy_j: number;
+  duration_sec: number;
+  mean_power_w: number;
   edp: number;
   ed2p: number;
-  eds: number;
+  eds: number | null;
+  alpha: number | null;
+  beta: number | null;
 }
 
 export interface MovingAveragePoint {
@@ -214,6 +224,70 @@ export function formatAnalysisKeyLabel(key: string): string {
 export function formatTimestampNs(ns: number): string {
   if (!Number.isFinite(ns)) return "—";
   return formatClockTime(Math.trunc(ns / 1_000_000));
+}
+
+const anomalyTimestampFormatter = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
+export function formatAnomalyTimestampNs(ns: number): string {
+  if (!Number.isFinite(ns)) return "—";
+  const date = new Date(Math.trunc(ns / 1_000_000));
+  if (Number.isNaN(date.getTime())) return "—";
+  return anomalyTimestampFormatter.format(date);
+}
+
+function formatScaledEnergyUnit(value: number, units: readonly string[]): string {
+  if (!Number.isFinite(value)) return "—";
+  let v = value;
+  let i = 0;
+  while (Math.abs(v) >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  const abs = Math.abs(v);
+  const digits = abs >= 100 ? 0 : abs >= 10 ? 1 : 2;
+  return `${formatNumber(v, digits)} ${units[i]}`;
+}
+
+export function formatEnergyJoules(joules: number): string {
+  return formatScaledEnergyUnit(joules, ["J", "kJ", "MJ", "GJ"]);
+}
+
+export function formatEdp(edp: number): string {
+  return formatScaledEnergyUnit(edp, ["J·s", "kJ·s", "MJ·s", "GJ·s", "TJ·s"]);
+}
+
+export function formatEd2p(ed2p: number): string {
+  return formatScaledEnergyUnit(ed2p, ["J·s²", "kJ·s²", "MJ·s²", "GJ·s²", "TJ·s²"]);
+}
+
+export function formatEdsParam(value: number, unit: string): string {
+  if (!Number.isFinite(value)) return "—";
+  const abs = Math.abs(value);
+  const formatted =
+    abs !== 0 && (abs < 0.01 || abs >= 10_000) ? value.toExponential(2) : formatNumber(value, 4);
+  return `${formatted} ${unit}`;
+}
+
+export function buildEnergyBaselines(
+  scores: readonly EnergyDelayScore[],
+): Record<string, EnergyBaseline> {
+  const baselines: Record<string, EnergyBaseline> = {};
+  for (const score of scores) {
+    if (score.energy_j > 0 && score.duration_sec > 0) {
+      baselines[`${score.metric_type}@${score.device_id}`] = {
+        energy_j: score.energy_j,
+        duration_sec: score.duration_sec,
+      };
+    }
+  }
+  return baselines;
 }
 
 export function formatGeneratedAt(iso: string): string {

@@ -1,5 +1,4 @@
 import { MetricType } from "@/proto/gen/types/metric_pb";
-import { computeStats } from "@/lib/stats";
 
 /** Distinct stroke colors for 2–4 overlaid comparison series. */
 export const COMPARISON_COLORS = ["#60a5fa", "#f472b6", "#34d399", "#fbbf24"] as const;
@@ -51,52 +50,6 @@ export function formatRelativeElapsed(sec: number) {
   const h = Math.floor(m / 60);
   const rm = m % 60;
   return rm > 0 ? `${h}h ${rm}m` : `${h}h`;
-}
-
-export interface SeriesSummaryRow {
-  label: string;
-  color: string;
-  samples: number;
-  durationSec: number;
-  mean: number;
-  min: number;
-  max: number;
-  deltaMeanPct?: number;
-  /** From Analysis (when available). */
-  median?: number;
-  stddev?: number;
-  first?: number;
-  last?: number;
-  /** "good" / "neutral" / "bad" relative to baseline, computed by Analysis sidecar. */
-  deltaTone?: string;
-}
-
-export function buildSeriesSummaries(
-  series: { label: string; color: string; xs: number[]; ys: number[] }[],
-): SeriesSummaryRow[] {
-  const baseline = series[0];
-  const baselineStats = baseline ? computeStats(baseline.ys) : null;
-
-  return series.map((s, i) => {
-    const stats = computeStats(s.ys);
-    const durationSec = s.xs.length >= 2 ? Math.max(0, s.xs[s.xs.length - 1] - s.xs[0]) : 0;
-
-    let deltaMeanPct: number | undefined;
-    if (i > 0 && baselineStats && Number.isFinite(baselineStats.mean) && baselineStats.mean !== 0) {
-      deltaMeanPct = ((stats.mean - baselineStats.mean) / Math.abs(baselineStats.mean)) * 100;
-    }
-
-    return {
-      label: s.label,
-      color: s.color,
-      samples: stats.count,
-      durationSec,
-      mean: stats.mean,
-      min: stats.min,
-      max: stats.max,
-      deltaMeanPct,
-    };
-  });
 }
 
 export type DeltaTone = "good" | "neutral" | "bad";

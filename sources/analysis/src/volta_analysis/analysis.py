@@ -96,14 +96,36 @@ def run(request: AnalysisRequest) -> AnalysisResult:
             )
         )
 
+    integrated_power: dict[str, tuple[float, float]] = {}
     for stats in result.series:
-        if "POWER" in stats.metric_type:
-            key = series_key(stats.metric_type, stats.device_id)
-            score = compute_energy_delay(stats, grouped[key], options.alpha, options.beta)
-            if score is None:
-                result.warnings.append(f"{key}: power gap too large, energy-delay undefined")
-                continue
-            result.energy_delays.append(score)
+        if "POWER" not in stats.metric_type:
+            continue
+        key = series_key(stats.metric_type, stats.device_id)
+        integrated = integrate_power(
+            grouped[key], interval_average=stats.metric_type in INTERVAL_AVERAGE_METRICS
+        )
+        if integrated is None:
+            result.warnings.append(f"{key}: power gap too large, energy-delay undefined")
+            continue
+        integrated_power[key] = integrated
+
+    for stats in result.series:
+        key = series_key(stats.metric_type, stats.device_id)
+        if key not in integrated_power:
+            continue
+        energy_j, duration_sec = integrated_power[key]
+        baseline_ref = _resolve_energy_baseline(
+            key, energy_j, duration_sec, options, integrated_power
+        )
+        result.energy_delays.append(
+            compute_energy_delay(
+                stats,
+                energy_j=energy_j,
+                duration_sec=duration_sec,
+                eds_k=options.eds_k,
+                baseline_ref=baseline_ref,
+            )
+        )
 
     return result
 
@@ -281,32 +303,76 @@ def integrate_power(points: list[Point], interval_average: bool) -> tuple[float,
     return energy, duration_sec
 
 
-def compute_energy_delay(
-    series_stats: SeriesStats, points: list[Point], alpha: float, beta: float
-) -> EnergyDelayScore | None:
-    integrated = integrate_power(
-        points, interval_average=series_stats.metric_type in INTERVAL_AVERAGE_METRICS
-    )
-    if integrated is None:
+def _resolve_energy_baseline(
+    key: str,
+    energy_j: float,
+    duration_sec: float,
+    options: AnalysisOptions,
+    integrated_power: dict[str, tuple[float, float]],
+) -> tuple[float, float] | None:
+    if options.eds_k is None:
         return None
-    energy, duration_sec = integrated
-    if energy <= 0 or duration_sec <= 0:
+    if options.energy_baselines:
+        ref = options.energy_baselines.get(key)
+        if ref is None:
+            return None
+        return ref.energy_j, ref.duration_sec
+    if options.baseline_key:
+        ref_tuple = integrated_power.get(options.baseline_key)
+        if ref_tuple is None or ref_tuple[0] <= 0 or ref_tuple[1] <= 0:
+            return None
+        return ref_tuple
+    if energy_j > 0 and duration_sec > 0:
+        return energy_j, duration_sec
+    return None
+
+
+def compute_energy_delay(
+    series_stats: SeriesStats,
+    energy_j: float,
+    duration_sec: float,
+    eds_k: float | None = None,
+    baseline_ref: tuple[float, float] | None = None,
+) -> EnergyDelayScore:
+    if duration_sec <= 0:
         return EnergyDelayScore(
             metric_type=series_stats.metric_type,
             device_id=series_stats.device_id,
+            energy_j=0.0,
+            duration_sec=0.0,
+            mean_power_w=0.0,
             edp=0.0,
             ed2p=0.0,
-            eds=0.0,
+            eds=None,
+            alpha=None,
+            beta=None,
         )
-    edp = energy * duration_sec
-    ed2p = energy * (duration_sec**2)
-    eds = alpha * edp + beta * ed2p
+
+    mean_power_w = energy_j / duration_sec
+    edp = energy_j * duration_sec
+    ed2p = energy_j * (duration_sec**2)
+
+    alpha: float | None = None
+    beta: float | None = None
+    eds: float | None = None
+    if eds_k is not None and eds_k > 1 and baseline_ref is not None:
+        e_ref, t_ref = baseline_ref
+        if e_ref > 0 and t_ref > 0:
+            alpha = (eds_k - 1.0) / (eds_k * e_ref)
+            beta = 1.0 / (eds_k * t_ref)
+            eds = alpha * energy_j + beta * duration_sec
+
     return EnergyDelayScore(
         metric_type=series_stats.metric_type,
         device_id=series_stats.device_id,
+        energy_j=energy_j,
+        duration_sec=duration_sec,
+        mean_power_w=mean_power_w,
         edp=edp,
         ed2p=ed2p,
         eds=eds,
+        alpha=alpha,
+        beta=beta,
     )
 
 

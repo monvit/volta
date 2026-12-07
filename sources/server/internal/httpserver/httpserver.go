@@ -208,18 +208,18 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 }
 
 type analyzeRequest struct {
-	From          string      `json:"from"`
-	To            string      `json:"to"`
-	MetricTypes   []int16     `json:"metric_types"`
-	BucketSeconds int         `json:"bucket_seconds"`
-	Sigma         float64     `json:"sigma"`
-	MinPoints     int         `json:"min_points"`
-	SMAPeriod     int         `json:"sma_period"`
-	EMAPeriod     int         `json:"ema_period"`
-	Pairs         [][2]string `json:"pairs"`
-	BaselineKey   string      `json:"baseline_key"`
-	Alpha         float64     `json:"alpha"`
-	Beta          float64     `json:"beta"`
+	From            string                             `json:"from"`
+	To              string                             `json:"to"`
+	MetricTypes     []int16                            `json:"metric_types"`
+	BucketSeconds   int                                `json:"bucket_seconds"`
+	Sigma           float64                            `json:"sigma"`
+	MinPoints       int                                `json:"min_points"`
+	SMAPeriod       int                                `json:"sma_period"`
+	EMAPeriod       int                                `json:"ema_period"`
+	Pairs           [][2]string                        `json:"pairs"`
+	BaselineKey     string                             `json:"baseline_key"`
+	EDSK            *float64                           `json:"eds_k"`
+	EnergyBaselines map[string]analysis.EnergyBaseline `json:"energy_baselines"`
 }
 
 // POST /api/agents/{id}/analyze
@@ -242,7 +242,7 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 	}
 
 	defer r.Body.Close()
-	payload := analyzeRequest{BucketSeconds: 60, Sigma: 3, MinPoints: 8, SMAPeriod: analysis.DefaultPeriod, EMAPeriod: analysis.DefaultPeriod, Alpha: 1}
+	payload := analyzeRequest{BucketSeconds: 60, Sigma: 3, MinPoints: 8, SMAPeriod: analysis.DefaultPeriod, EMAPeriod: analysis.DefaultPeriod}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&payload); err != nil {
 		if !errors.Is(err, io.EOF) {
 			http.Error(w, "invalid request body", http.StatusBadRequest)
@@ -271,9 +271,24 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 		http.Error(w, "invalid analysis options", http.StatusBadRequest)
 		return
 	}
-	if payload.Alpha < 0 || payload.Beta < 0 {
-		http.Error(w, "invalid analysis options (alpha/beta must be >= 0)", http.StatusBadRequest)
+	if payload.EDSK != nil {
+		k := *payload.EDSK
+		if math.IsNaN(k) || math.IsInf(k, 0) || k <= 1 {
+			http.Error(w, "invalid analysis options (eds_k must be > 1)", http.StatusBadRequest)
+			return
+		}
+	}
+	if len(payload.EnergyBaselines) > 64 {
+		http.Error(w, "too many energy baselines", http.StatusBadRequest)
 		return
+	}
+	for key, baseline := range payload.EnergyBaselines {
+		if _, _, ok := parseSeriesKey(key); !ok ||
+			math.IsNaN(baseline.EnergyJ) || math.IsInf(baseline.EnergyJ, 0) || baseline.EnergyJ <= 0 ||
+			math.IsNaN(baseline.DurationSec) || math.IsInf(baseline.DurationSec, 0) || baseline.DurationSec <= 0 {
+			http.Error(w, "invalid energy_baselines", http.StatusBadRequest)
+			return
+		}
 	}
 	if len(payload.MetricTypes) > 64 || len(payload.Pairs) > 32 {
 		http.Error(w, "too many metric types or pairs", http.StatusBadRequest)
@@ -362,15 +377,15 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 		Points:  rows,
 		Notices: notices,
 		Options: analysis.Options{
-			BucketSeconds: payload.BucketSeconds,
-			Sigma:         payload.Sigma,
-			MinPoints:     payload.MinPoints,
-			SMAPeriod:     payload.SMAPeriod,
-			EMAPeriod:     payload.EMAPeriod,
-			Pairs:         payload.Pairs,
-			BaselineKey:   payload.BaselineKey,
-			Alpha:         payload.Alpha,
-			Beta:          payload.Beta,
+			BucketSeconds:   payload.BucketSeconds,
+			Sigma:           payload.Sigma,
+			MinPoints:       payload.MinPoints,
+			SMAPeriod:       payload.SMAPeriod,
+			EMAPeriod:       payload.EMAPeriod,
+			Pairs:           payload.Pairs,
+			BaselineKey:     payload.BaselineKey,
+			EDSK:            payload.EDSK,
+			EnergyBaselines: payload.EnergyBaselines,
 		},
 	}
 	var result []byte

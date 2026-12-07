@@ -2,6 +2,7 @@ import { ChartLineIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { CollapsibleSection } from "@/components/ui/collapsible-section";
 import { Separator } from "@/components/ui/separator";
 import {
   Table,
@@ -18,8 +19,11 @@ import {
   describeAnalysisSeries,
   describeCorrelation,
   formatAnalysisKeyLabel,
+  formatAnomalyTimestampNs,
+  formatEd2p,
+  formatEdp,
+  formatEnergyJoules,
   formatGeneratedAt,
-  formatTimestampNs,
   type AnalysisResult,
   type MovingAverageSeries,
 } from "@/lib/analysis";
@@ -37,6 +41,7 @@ interface AnalysisResultsProps {
 
 const MAX_ANOMALY_ROWS = 200;
 
+const headClass = "h-auto px-3 py-2 text-[10px] tracking-wide text-muted-foreground uppercase";
 const anomalyHeadClass =
   "sticky top-0 z-10 h-auto bg-muted/80 px-3 py-2 text-[10px] tracking-wide text-muted-foreground uppercase backdrop-blur-xs";
 
@@ -66,11 +71,12 @@ export function AnalysisResults({
     result.regressions.map((item) => [`${item.x}::${item.y}`, item]),
   );
 
+  const energyDelays = result.energy_delays ?? [];
   const visibleAnomalies = result.anomalies.slice(0, MAX_ANOMALY_ROWS);
   const hiddenAnomalies = result.anomalies.length - visibleAnomalies.length;
 
   return (
-    <div className="flex flex-col gap-5 pt-1 text-xs">
+    <div className="flex flex-col gap-4 pt-1 text-xs">
       <Separator />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -98,8 +104,8 @@ export function AnalysisResults({
           <AlertTitle>Warnings</AlertTitle>
           <AlertDescription>
             <ul className="flex flex-col gap-1 pl-4">
-              {result.warnings.map((warning) => (
-                <li key={warning} className="list-disc">
+              {result.warnings.map((warning, idx) => (
+                <li key={`${warning}-${idx}`} className="list-disc">
                   {warning}
                 </li>
               ))}
@@ -109,8 +115,11 @@ export function AnalysisResults({
       )}
 
       {result.series.length > 0 && (
-        <div className="flex flex-col gap-2.5">
-          <SectionHeading title="Series overview & trends" />
+        <CollapsibleSection
+          title="General Statistics & Trends"
+          badge={<Badge variant="secondary">{result.series.length} series</Badge>}
+          defaultOpen
+        >
           <div
             className={
               result.series.length === 1
@@ -166,13 +175,71 @@ export function AnalysisResults({
               );
             })}
           </div>
-        </div>
+        </CollapsibleSection>
       )}
 
-      {(result.correlations.length > 0 || result.regressions.length > 0) && (
-        <div className="flex flex-col gap-2.5">
-          <SectionHeading title="Correlation & regression" />
-          <div className="flex flex-col gap-2.5">
+      {energyDelays.length > 0 && (
+        <CollapsibleSection
+          title="Energy Analysis"
+          badge={<Badge variant="secondary">{energyDelays.length} series</Badge>}
+          defaultOpen
+        >
+          <div className="overflow-x-auto border border-border">
+            <Table className="min-w-[560px]">
+              <TableHeader>
+                <TableRow className="bg-muted/40 hover:bg-muted/40">
+                  <TableHead className={headClass}>Series</TableHead>
+                  <TableHead className={headClass}>Energy</TableHead>
+                  <TableHead className={headClass}>Avg Power</TableHead>
+                  <TableHead className={headClass}>EDP</TableHead>
+                  <TableHead className={headClass}>ED²P</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {energyDelays.map((score, index) => {
+                  const seriesKey = `${score.metric_type}@${score.device_id}`;
+                  const display = describeAnalysisSeries(score.metric_type, score.device_id);
+                  return (
+                    <TableRow key={`${seriesKey}-${index}`}>
+                      <TableCell className="px-3 py-2 font-medium whitespace-normal">
+                        {formatAnalysisKeyLabel(seriesKey)}
+                      </TableCell>
+                      <TableCell className="px-3 py-2 tabular-nums">
+                        {formatEnergyJoules(score.energy_j)}
+                      </TableCell>
+                      <TableCell className="px-3 py-2 tabular-nums">
+                        {display.formatValue(score.mean_power_w)}
+                      </TableCell>
+                      <TableCell className="px-3 py-2 tabular-nums">
+                        {formatEdp(score.edp)}
+                      </TableCell>
+                      <TableCell className="px-3 py-2 tabular-nums">
+                        {formatEd2p(score.ed2p)}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        </CollapsibleSection>
+      )}
+
+      <CollapsibleSection
+        title="Correlation & Regression"
+        badge={
+          <Badge variant={result.correlations.length > 0 ? "secondary" : "outline"}>
+            {result.correlations.length} {result.correlations.length === 1 ? "pair" : "pairs"}
+          </Badge>
+        }
+        defaultOpen
+      >
+        {result.correlations.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            No correlation available. Select two or more series and check the warnings for details.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-3">
             {result.correlations.map((corr) => {
               const reg = regressionsByPair.get(`${corr.x}::${corr.y}`);
               const strength = describeCorrelation(corr.pearson_r);
@@ -231,36 +298,29 @@ export function AnalysisResults({
               );
             })}
           </div>
-        </div>
-      )}
+        )}
+      </CollapsibleSection>
 
-      {result.correlations.length === 0 && (
-        <div className="flex flex-col gap-2.5">
-          <SectionHeading title="Correlation & regression" />
-          <Card size="sm" className="px-(--card-spacing) text-muted-foreground">
-            No correlation available. Select two series and check the warnings for details.
-          </Card>
-        </div>
-      )}
-
-      <div className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <SectionHeading title={`Anomalies (${result.anomalies.length})`} />
-          <span className="text-[11px] text-muted-foreground tabular-nums">
-            Threshold: &gt; {formatNumber(sigma, 1)}σ
-          </span>
-        </div>
-
+      <CollapsibleSection
+        title="Anomalies"
+        badge={
+          <Badge variant={result.anomalies.length > 0 ? "destructive" : "outline"}>
+            {result.anomalies.length}
+          </Badge>
+        }
+        meta={<span>Threshold: &gt; {formatNumber(sigma, 1)}σ</span>}
+        defaultOpen
+      >
         {result.anomalies.length === 0 ? (
-          <Card size="sm" className="px-(--card-spacing) text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             No samples exceeded {formatNumber(sigma, 1)}σ in the selected window.
-          </Card>
+          </p>
         ) : (
           <div className="max-h-72 overflow-auto border border-border">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead className={anomalyHeadClass}>Time</TableHead>
+                  <TableHead className={anomalyHeadClass}>Timestamp</TableHead>
                   <TableHead className={anomalyHeadClass}>Series</TableHead>
                   <TableHead className={cn(anomalyHeadClass, "text-right")}>Value</TableHead>
                   <TableHead className={cn(anomalyHeadClass, "text-right")}>Deviation</TableHead>
@@ -272,13 +332,13 @@ export function AnalysisResults({
                   const display = describeAnalysisSeries(anomaly.metric_type, anomaly.device_id);
                   return (
                     <TableRow key={`${seriesKey}-${anomaly.timestamp_ns}-${index}`}>
-                      <TableCell className="px-3 py-2 whitespace-normal text-muted-foreground">
-                        {formatTimestampNs(anomaly.timestamp_ns)}
+                      <TableCell className="px-3 py-2 whitespace-normal text-muted-foreground tabular-nums">
+                        {formatAnomalyTimestampNs(anomaly.timestamp_ns)}
                       </TableCell>
                       <TableCell className="px-3 py-2 font-medium whitespace-normal">
                         {formatAnalysisKeyLabel(seriesKey)}
                       </TableCell>
-                      <TableCell className="px-3 py-2 text-right whitespace-normal">
+                      <TableCell className="px-3 py-2 text-right whitespace-normal tabular-nums">
                         {display.formatValue(anomaly.value)}
                       </TableCell>
                       <TableCell className="px-3 py-2 text-right whitespace-normal">
@@ -296,16 +356,8 @@ export function AnalysisResults({
             )}
           </div>
         )}
-      </div>
+      </CollapsibleSection>
     </div>
-  );
-}
-
-function SectionHeading({ title }: { title: string }) {
-  return (
-    <h4 className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-      {title}
-    </h4>
   );
 }
 

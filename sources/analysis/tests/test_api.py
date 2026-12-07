@@ -99,10 +99,8 @@ def test_cli_passes_energy_delay_parameters(tmp_path: Path) -> None:
     exit_code = main(
         [
             str(FIXTURE),
-            "--alpha",
+            "--eds-k",
             "2",
-            "--beta",
-            "0.5",
             "--json",
             "--output",
             str(output),
@@ -113,4 +111,8 @@ def test_cli_passes_energy_delay_parameters(tmp_path: Path) -> None:
     scores = json.loads(output.read_text(encoding="utf-8"))["energy_delays"]
     assert scores
     for score in scores:
-        assert score["eds"] == 2 * score["edp"] + 0.5 * score["ed2p"]
+        assert score["energy_j"] > 0
+        assert score["duration_sec"] > 0
+        assert score["alpha"] == (2.0 - 1.0) / (2.0 * score["energy_j"])
+        assert score["beta"] == 1.0 / (2.0 * score["duration_sec"])
+        assert score["eds"] == score["alpha"] * score["energy_j"] + score["beta"] * score["duration_sec"]

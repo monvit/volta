@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import {
   ArrowLeftIcon,
   ArrowsClockwiseIcon,
+  ArrowsLeftRightIcon,
   ClockCounterClockwiseIcon,
   PulseIcon,
 } from "@phosphor-icons/react";
@@ -45,7 +46,7 @@ function pointMatchesDevice(deviceId: string | null | undefined, seriesDeviceId:
 
 export function DetailPage() {
   const detailSeriesKey = useDetailSeriesKey();
-  const { setView } = useUiActions();
+  const { setView, openCompareMetrics } = useUiActions();
   const series = useSeries()[detailSeriesKey ?? ""];
   const metricType = series?.type;
   const seriesDeviceId = series?.deviceId ?? "system";
@@ -203,9 +204,20 @@ export function DetailPage() {
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
-        {Icon && <Icon className="size-5 text-muted-foreground" />}
-        <h1 className="font-heading text-lg font-medium">{series.label}</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          {Icon && <Icon className="size-5 text-muted-foreground" />}
+          <h1 className="font-heading text-lg font-medium">{series.label}</h1>
+        </div>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() => openCompareMetrics(series.analysisKey)}
+        >
+          <ArrowsLeftRightIcon />
+          Compare metrics
+        </Button>
       </div>
 
       {mode === "history" && (

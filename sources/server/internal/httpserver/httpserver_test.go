@@ -84,7 +84,7 @@ func TestAnalysisRoutesForwardOptionsAndMetrics(t *testing.T) {
 			if received.Options.SMAPeriod != 3 || received.Options.EMAPeriod != 5 {
 				t.Errorf("unexpected options: %+v", received.Options)
 			}
-			if received.Options.Alpha != 1 || received.Options.Beta != 0 {
+			if received.Options.EDSK != nil || len(received.Options.EnergyBaselines) != 0 {
 				t.Errorf("unexpected EDS defaults: %+v", received.Options)
 			}
 			if route == "report" && (response.Header().Get("Content-Type") != "application/pdf" || response.Header().Get("Cache-Control") != "no-store" || response.Body.String() != "%PDF-1.4\n%%EOF\n") {
@@ -99,7 +99,15 @@ func TestAnalysisRoutesValidatePeriods(t *testing.T) {
 	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(true, "http://localhost:8000", time.Second, 100), nil)
 	server.store = store
 	for _, route := range []string{"analyze", "report"} {
-		for _, body := range []string{`{"sma_period":0}`, `{"ema_period":-1}`, `{"sma_period":1.5}`} {
+		for _, body := range []string{
+			`{"sma_period":0}`,
+			`{"ema_period":-1}`,
+			`{"sma_period":1.5}`,
+			`{"eds_k":1}`,
+			`{"eds_k":0.5}`,
+			`{"energy_baselines":{"invalid":{"energy_j":10,"duration_sec":1}}}`,
+			`{"energy_baselines":{"METRIC_TYPE_GPU_POWER@gpu:0":{"energy_j":0,"duration_sec":1}}}`,
+		} {
 			response := httptest.NewRecorder()
 			server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/agents/1/"+route, strings.NewReader(body)))
 			if response.Code != http.StatusBadRequest {
