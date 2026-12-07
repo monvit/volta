@@ -30,13 +30,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { MultiMetricAnalysis } from "@/features/analysis/multi-metric-analysis";
-import {
-  buildEnergyBaselines,
-  downloadAnalysisReport,
-  type AnalysisRequestPayload,
-  type AnalysisResult,
-  type EnergyBaseline,
-} from "@/lib/analysis";
+import { buildEnergyBaselines, downloadAnalysisReport } from "@/lib/analysis";
 import {
   alignOnX,
   COMMON_COMPARE_METRICS,
@@ -47,6 +41,18 @@ import {
   toRelativeElapsed,
   toRFC3339,
 } from "@/lib/compare";
+import {
+  analysisReportFilename,
+  attachDeltaAgainstBaseline,
+  buildComparePayload,
+  comparisonPayload,
+  finiteRange,
+  multiWindowFromPreset,
+  presetTimeShift,
+  presetTodayVsYesterday,
+  WINDOW_MS,
+  windowRangeMs,
+} from "@/lib/compare-runs";
 import { formatMetricValue, getMetricMeta, isPowerMetric } from "@/lib/metrics";
 import { MetricType } from "@/proto/gen/types/metric_pb";
 import { useAgents, useSelectedAgentId } from "@/stores/agent-store";
@@ -62,112 +68,47 @@ type MultiWindowPreset = "15m" | "1h" | "6h" | "custom";
 
 const METRICS_LIMIT = 50_000;
 
-function windowRangeMs(durationMs: number, endMs = Date.now()) {
-  return { from: endMs - durationMs, to: endMs };
+interface OverlayWindow {
+  agentId: string;
+  from: number;
+  to: number;
+  label: string;
+  color: string;
 }
 
-function presetTimeShift(durationMs: number) {
-  const toB = Date.now();
-  const fromB = toB - durationMs;
-  const toA = fromB;
-  const fromA = toA - durationMs;
-  return { a: { from: fromA, to: toA }, b: { from: fromB, to: toB } };
-}
-
-function presetTodayVsYesterday() {
-  const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const elapsedMs = now.getTime() - todayStart;
-  if (elapsedMs < 60_000) {
-    return presetTimeShift(24 * 60 * 60_000);
-  }
-  const yesterdayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
-  return {
-    a: { from: yesterdayStart, to: yesterdayStart + elapsedMs },
-    b: { from: todayStart, to: now.getTime() },
-  };
-}
-
-function analysisReportFilename(label: string) {
-  const slug =
-    label
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "analysis";
-  return `volta-${slug}-report.pdf`;
-}
-
-function multiWindowFromPreset(preset: MultiWindowPreset, customFrom: string, customTo: string) {
-  const now = Date.now();
-  switch (preset) {
-    case "15m":
-      return windowRangeMs(15 * 60_000, now);
-    case "1h":
-      return windowRangeMs(60 * 60_000, now);
-    case "6h":
-      return windowRangeMs(6 * 60 * 60_000, now);
-    case "custom": {
-      const from = fromDatetimeLocalValue(customFrom);
-      const to = fromDatetimeLocalValue(customTo);
-      if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) {
-        return null;
-      }
-      return { from, to };
-    }
-  }
-}
-
-function attachDeltaAgainstBaseline(runs: AnalysisRun[]): AnalysisRun[] {
-  const baselineSeries = runs[0]?.result.series ?? [];
-  const baselineByKey = new Map(
-    baselineSeries.map((s) => [`${s.metric_type}@${s.device_id}`, s.mean]),
+function DateRangeFields({
+  from,
+  to,
+  onFrom,
+  onTo,
+}: {
+  from: string;
+  to: string;
+  onFrom: (value: string) => void;
+  onTo: (value: string) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      <div className="flex flex-col gap-1">
+        <Label className="text-[10px]">From</Label>
+        <Input
+          type="datetime-local"
+          className="text-xs"
+          value={from}
+          onChange={(e) => onFrom(e.target.value)}
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <Label className="text-[10px]">To</Label>
+        <Input
+          type="datetime-local"
+          className="text-xs"
+          value={to}
+          onChange={(e) => onTo(e.target.value)}
+        />
+      </div>
+    </div>
   );
-  const fallbackBaselineMean = baselineSeries[0]?.mean;
-
-  return runs.map((run, index) => ({
-    ...run,
-    result: {
-      ...run.result,
-      series: run.result.series.map((stats) => {
-        if (index === 0) {
-          return { ...stats, delta_mean_pct: 0 };
-        }
-        const key = `${stats.metric_type}@${stats.device_id}`;
-        const refMean = baselineByKey.get(key) ?? fallbackBaselineMean;
-        return {
-          ...stats,
-          delta_mean_pct:
-            refMean == null || refMean === 0
-              ? null
-              : ((stats.mean - refMean) / Math.abs(refMean)) * 100,
-        };
-      }),
-    },
-  }));
-}
-
-function buildPayload(
-  fromMs: number,
-  toMs: number,
-  metricType: MetricType,
-  sigma: number,
-  edsK?: number,
-  energyBaselines?: Record<string, EnergyBaseline>,
-): AnalysisRequestPayload {
-  return {
-    from: toRFC3339(fromMs),
-    to: toRFC3339(toMs),
-    metric_types: [metricType],
-    bucket_seconds: 60,
-    sigma,
-    min_points: 8,
-    sma_period: 10,
-    ema_period: 10,
-    eds_k: edsK,
-    energy_baselines:
-      energyBaselines && Object.keys(energyBaselines).length > 0 ? energyBaselines : undefined,
-    pairs: [],
-  };
 }
 
 export function ComparePage() {
@@ -190,7 +131,7 @@ export function ComparePage() {
   );
   const [customTo, setCustomTo] = useState(() => toDatetimeLocalValue(Date.now()));
 
-  const preset15 = useMemo(() => presetTimeShift(15 * 60_000), []);
+  const preset15 = useMemo(() => presetTimeShift(WINDOW_MS["15m"], Date.now()), []);
   const [winAFrom, setWinAFrom] = useState(() => toDatetimeLocalValue(preset15.a.from));
   const [winATo, setWinATo] = useState(() => toDatetimeLocalValue(preset15.a.to));
   const [winBFrom, setWinBFrom] = useState(() => toDatetimeLocalValue(preset15.b.from));
@@ -301,6 +242,148 @@ export function ComparePage() {
     });
   };
 
+  const runOverlay = useCallback(
+    async (spec: {
+      windows: OverlayWindow[];
+      align: "elapsed" | "clock";
+      edsK?: number;
+      sequential: boolean;
+      shortMessage: string;
+    }) => {
+      setLoading(true);
+      setError(null);
+      setAnalysisError(null);
+      setDbNotice(null);
+      setAnalysisRuns([]);
+
+      const analysisPromise: Promise<
+        { ok: true; runs: AnalysisRun[] } | { ok: false; message: string }
+      > = (async () => {
+        try {
+          const results = [];
+          if (spec.sequential) {
+            const [firstWindow, ...rest] = spec.windows;
+            const first = await runAnalysis(
+              baseUrl,
+              firstWindow.agentId,
+              comparisonPayload(
+                firstWindow.from,
+                firstWindow.to,
+                metricType,
+                sigma,
+                "baseline",
+                spec.edsK,
+              ),
+            );
+            results.push(first);
+            const baselines =
+              spec.edsK != null ? buildEnergyBaselines(first.energy_delays) : undefined;
+            for (const window of rest) {
+              results.push(
+                await runAnalysis(
+                  baseUrl,
+                  window.agentId,
+                  comparisonPayload(
+                    window.from,
+                    window.to,
+                    metricType,
+                    sigma,
+                    "comparison",
+                    spec.edsK,
+                    baselines,
+                  ),
+                ),
+              );
+            }
+          } else {
+            results.push(
+              ...(await Promise.all(
+                spec.windows.map((window) =>
+                  runAnalysis(
+                    baseUrl,
+                    window.agentId,
+                    buildComparePayload(window.from, window.to, metricType, sigma),
+                  ),
+                ),
+              )),
+            );
+          }
+          return {
+            ok: true as const,
+            runs: attachDeltaAgainstBaseline(
+              results.map((result, index) => ({
+                label: spec.windows[index].label,
+                color: spec.windows[index].color,
+                result,
+              })),
+            ),
+          };
+        } catch (err) {
+          return { ok: false as const, message: err instanceof Error ? err.message : String(err) };
+        }
+      })();
+
+      try {
+        const points = await Promise.all(
+          spec.windows.map((window) =>
+            fetchAgentMetrics(baseUrl, window.agentId, {
+              from: toRFC3339(window.from),
+              to: toRFC3339(window.to),
+              metricType,
+              limit: METRICS_LIMIT,
+            }),
+          ),
+        );
+        const raw = points.map(parseMetricPoints);
+        if (raw.some((series) => series.length < 2)) {
+          setError(spec.shortMessage);
+          clearResults();
+          await analysisPromise;
+          return;
+        }
+
+        const slices =
+          spec.align === "elapsed"
+            ? raw.map((series, index) => toRelativeElapsed(series, spec.windows[index].from))
+            : raw.map((series) => ({
+                xs: series.map((point) => point.tMs / 1000),
+                ys: series.map((point) => point.value),
+              }));
+        const aligned = alignOnX(slices);
+        setChartX(aligned.x);
+        setChartSeries(
+          aligned.ys.map((values, index) => ({
+            label: spec.windows[index].label,
+            color: spec.windows[index].color,
+            values,
+          })),
+        );
+        setLoadedMetric(metricType);
+        setTimeAxis(spec.align === "clock");
+
+        const outcome = await analysisPromise;
+        if (outcome.ok) {
+          setAnalysisRuns(outcome.runs);
+          setSubmittedSigma(sigma);
+          setSubmittedK(spec.edsK);
+          setSubmittedShowEds(spec.edsK != null);
+        } else {
+          setAnalysisError(outcome.message);
+        }
+      } catch (err) {
+        if (err instanceof MetricsUnavailableError) {
+          setDbNotice(err.message);
+        } else {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+        clearResults();
+      } finally {
+        setLoading(false);
+      }
+    },
+    [baseUrl, clearResults, metricType, sigma],
+  );
+
   const runTimeShiftCompareAndAnalyze = useCallback(async () => {
     if (loading || reportLoading) return;
     if (!optionsValid) {
@@ -315,113 +398,34 @@ export function ComparePage() {
       setError("Select an agent.");
       return;
     }
-    const aFrom = fromDatetimeLocalValue(winAFrom);
-    const aTo = fromDatetimeLocalValue(winATo);
-    const bFrom = fromDatetimeLocalValue(winBFrom);
-    const bTo = fromDatetimeLocalValue(winBTo);
-    if (![aFrom, aTo, bFrom, bTo].every(Number.isFinite) || aTo <= aFrom || bTo <= bFrom) {
+    const a = finiteRange(fromDatetimeLocalValue(winAFrom), fromDatetimeLocalValue(winATo));
+    const b = finiteRange(fromDatetimeLocalValue(winBFrom), fromDatetimeLocalValue(winBTo));
+    if (!a || !b) {
       setError("Check window A/B date ranges.");
       return;
     }
-
-    setLoading(true);
-    setError(null);
-    setAnalysisError(null);
-    setDbNotice(null);
-    setAnalysisRuns([]);
-
-    const edsK = isPower ? kValue : undefined;
-
-    try {
-      // Load chart points for both windows in parallel with Window A analysis.
-      const metricsPromise = Promise.all([
-        fetchAgentMetrics(baseUrl, agentId, {
-          from: toRFC3339(aFrom),
-          to: toRFC3339(aTo),
-          metricType,
-          limit: METRICS_LIMIT,
-        }),
-        fetchAgentMetrics(baseUrl, agentId, {
-          from: toRFC3339(bFrom),
-          to: toRFC3339(bTo),
-          metricType,
-          limit: METRICS_LIMIT,
-        }),
-      ]);
-
-      const analysisPromise: Promise<
-        { ok: true; runs: AnalysisRun[] } | { ok: false; message: string }
-      > = (async () => {
-        try {
-          const resultA: AnalysisResult = await runAnalysis(
-            baseUrl,
-            agentId,
-            buildPayload(aFrom, aTo, metricType, sigma, edsK),
-          );
-          const baselines = isPower ? buildEnergyBaselines(resultA.energy_delays) : {};
-          const hasBaselines = Object.keys(baselines).length > 0;
-          const resultB: AnalysisResult = await runAnalysis(
-            baseUrl,
-            agentId,
-            buildPayload(
-              bFrom,
-              bTo,
-              metricType,
-              sigma,
-              hasBaselines ? edsK : undefined,
-              hasBaselines ? baselines : undefined,
-            ),
-          );
-          const runs: AnalysisRun[] = [
-            { label: "Window A (Baseline)", color: COMPARISON_COLORS[0], result: resultA },
-            { label: "Window B (Comparison)", color: COMPARISON_COLORS[1], result: resultB },
-          ];
-          return { ok: true, runs: attachDeltaAgainstBaseline(runs) };
-        } catch (err) {
-          return { ok: false, message: err instanceof Error ? err.message : String(err) };
-        }
-      })();
-
-      const [ptsA, ptsB] = await metricsPromise;
-      const rawA = parseMetricPoints(ptsA);
-      const rawB = parseMetricPoints(ptsB);
-      if (rawA.length < 2 || rawB.length < 2) {
-        setError("Not enough samples in one or both windows.");
-        clearResults();
-        await analysisPromise;
-        return;
-      }
-
-      const relA = toRelativeElapsed(rawA, aFrom);
-      const relB = toRelativeElapsed(rawB, bFrom);
-      const aligned = alignOnX([relA, relB]);
-      setChartX(aligned.x);
-      setChartSeries([
-        { label: "Window A (Baseline)", color: COMPARISON_COLORS[0], values: aligned.ys[0] },
-        { label: "Window B (Comparison)", color: COMPARISON_COLORS[1], values: aligned.ys[1] },
-      ]);
-      setLoadedMetric(metricType);
-      setTimeAxis(false);
-
-      const analysisOutcome = await analysisPromise;
-      if (analysisOutcome.ok) {
-        setAnalysisRuns(analysisOutcome.runs);
-        setSubmittedSigma(sigma);
-        setSubmittedK(edsK);
-        setSubmittedShowEds(isPower);
-      } else {
-        setAnalysisError(analysisOutcome.message);
-      }
-    } catch (err) {
-      if (err instanceof MetricsUnavailableError) {
-        setDbNotice(err.message);
-      } else {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-      clearResults();
-    } finally {
-      setLoading(false);
-    }
+    await runOverlay({
+      windows: [
+        {
+          agentId,
+          from: a.from,
+          to: a.to,
+          label: "Window A (Baseline)",
+          color: COMPARISON_COLORS[0],
+        },
+        {
+          agentId,
+          from: b.from,
+          to: b.to,
+          label: "Window B (Comparison)",
+          color: COMPARISON_COLORS[1],
+        },
+      ],
+      align: "elapsed",
+      edsK: isPower ? kValue : undefined,
+      sequential: true,
+      shortMessage: "Not enough samples in one or both windows.",
+    });
   }, [
     loading,
     reportLoading,
@@ -434,10 +438,7 @@ export function ComparePage() {
     winBTo,
     isPower,
     kValue,
-    baseUrl,
-    metricType,
-    sigma,
-    clearResults,
+    runOverlay,
   ]);
 
   const runMultiAgentOverlayAndAnalyze = useCallback(async () => {
@@ -450,99 +451,28 @@ export function ComparePage() {
       setError("Select 2–4 agents.");
       return;
     }
-    const range = multiWindowFromPreset(multiPreset, customFrom, customTo);
+    const range = multiWindowFromPreset(
+      multiPreset,
+      finiteRange(fromDatetimeLocalValue(customFrom), fromDatetimeLocalValue(customTo)),
+      Date.now(),
+    );
     if (!range) {
       setError("Invalid custom time window.");
       return;
     }
 
-    setLoading(true);
-    setError(null);
-    setAnalysisError(null);
-    setDbNotice(null);
-    setAnalysisRuns([]);
-
-    try {
-      const metricsPromise = Promise.all(
-        multiAgents.map((id) =>
-          fetchAgentMetrics(baseUrl, id, {
-            from: toRFC3339(range.from),
-            to: toRFC3339(range.to),
-            metricType,
-            limit: METRICS_LIMIT,
-          }),
-        ),
-      );
-
-      // Multi-agent never calculates EDS (eds_k omitted).
-      const analysisPromise: Promise<
-        { ok: true; runs: AnalysisRun[] } | { ok: false; message: string }
-      > = (async () => {
-        try {
-          const results = await Promise.all(
-            multiAgents.map((id) =>
-              runAnalysis(baseUrl, id, buildPayload(range.from, range.to, metricType, sigma)),
-            ),
-          );
-          const runs: AnalysisRun[] = results.map((result, i) => ({
-            label: multiAgents[i],
-            color: COMPARISON_COLORS[i % COMPARISON_COLORS.length],
-            result,
-          }));
-          return { ok: true, runs: attachDeltaAgainstBaseline(runs) };
-        } catch (err) {
-          return { ok: false, message: err instanceof Error ? err.message : String(err) };
-        }
-      })();
-
-      const results = await metricsPromise;
-      const parsed = results.map((pts, i) => ({
-        id: multiAgents[i],
-        raw: parseMetricPoints(pts),
-      }));
-
-      if (parsed.some((p) => p.raw.length < 2)) {
-        setError("Not enough samples for one or more agents.");
-        clearResults();
-        await analysisPromise;
-        return;
-      }
-
-      const slices = parsed.map((p) => ({
-        xs: p.raw.map((r) => r.tMs / 1000),
-        ys: p.raw.map((r) => r.value),
-      }));
-      const aligned = alignOnX(slices);
-      setChartX(aligned.x);
-      setChartSeries(
-        aligned.ys.map((values, i) => ({
-          label: parsed[i].id,
-          color: COMPARISON_COLORS[i % COMPARISON_COLORS.length],
-          values,
-        })),
-      );
-      setLoadedMetric(metricType);
-      setTimeAxis(true);
-
-      const analysisOutcome = await analysisPromise;
-      if (analysisOutcome.ok) {
-        setAnalysisRuns(analysisOutcome.runs);
-        setSubmittedSigma(sigma);
-        setSubmittedK(undefined);
-        setSubmittedShowEds(false);
-      } else {
-        setAnalysisError(analysisOutcome.message);
-      }
-    } catch (err) {
-      if (err instanceof MetricsUnavailableError) {
-        setDbNotice(err.message);
-      } else {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-      clearResults();
-    } finally {
-      setLoading(false);
-    }
+    await runOverlay({
+      windows: multiAgents.map((id, index) => ({
+        agentId: id,
+        from: range.from,
+        to: range.to,
+        label: id,
+        color: COMPARISON_COLORS[index % COMPARISON_COLORS.length],
+      })),
+      align: "clock",
+      sequential: false,
+      shortMessage: "Not enough samples for one or more agents.",
+    });
   }, [
     loading,
     reportLoading,
@@ -551,10 +481,7 @@ export function ComparePage() {
     multiPreset,
     customFrom,
     customTo,
-    baseUrl,
-    metricType,
-    sigma,
-    clearResults,
+    runOverlay,
   ]);
 
   const onReportClick = useCallback(async () => {
@@ -570,50 +497,58 @@ export function ComparePage() {
           setAnalysisError("Select an agent.");
           return;
         }
-        const aFrom = fromDatetimeLocalValue(winAFrom);
-        const aTo = fromDatetimeLocalValue(winATo);
-        const bFrom = fromDatetimeLocalValue(winBFrom);
-        const bTo = fromDatetimeLocalValue(winBTo);
-        if (![aFrom, aTo, bFrom, bTo].every(Number.isFinite) || aTo <= aFrom || bTo <= bFrom) {
+        const a = finiteRange(fromDatetimeLocalValue(winAFrom), fromDatetimeLocalValue(winATo));
+        const b = finiteRange(fromDatetimeLocalValue(winBFrom), fromDatetimeLocalValue(winBTo));
+        if (!a || !b) {
           setAnalysisError("Check window A/B date ranges.");
           return;
         }
 
         const edsK = isPower ? kValue : undefined;
-        let baselines: Record<string, EnergyBaseline> = {};
-        if (isPower) {
-          const baselineRun = await runAnalysis(
-            baseUrl,
-            agentId,
-            buildPayload(aFrom, aTo, metricType, sigma, edsK),
-          );
-          baselines = buildEnergyBaselines(baselineRun.energy_delays);
-        }
-        const hasBaselines = Object.keys(baselines).length > 0;
-
-        const [blobA, blobB] = await Promise.all([
-          fetchAnalysisReport(baseUrl, agentId, buildPayload(aFrom, aTo, metricType, sigma, edsK)),
-          fetchAnalysisReport(
-            baseUrl,
-            agentId,
-            buildPayload(
-              bFrom,
-              bTo,
+        const baselinePayload = comparisonPayload(
+          a.from,
+          a.to,
+          metricType,
+          sigma,
+          "baseline",
+          edsK,
+        );
+        const baselines = isPower
+          ? buildEnergyBaselines(
+              (await runAnalysis(baseUrl, agentId, baselinePayload)).energy_delays,
+            )
+          : undefined;
+        const reports = [
+          { label: "Window A (Baseline)", payload: baselinePayload },
+          {
+            label: "Window B (Comparison)",
+            payload: comparisonPayload(
+              b.from,
+              b.to,
               metricType,
               sigma,
-              hasBaselines ? edsK : undefined,
-              hasBaselines ? baselines : undefined,
+              "comparison",
+              edsK,
+              baselines,
             ),
-          ),
-        ]);
-        downloadAnalysisReport(blobA, analysisReportFilename("Window A (Baseline)"));
-        downloadAnalysisReport(blobB, analysisReportFilename("Window B (Comparison)"));
+          },
+        ];
+        const blobs = await Promise.all(
+          reports.map((report) => fetchAnalysisReport(baseUrl, agentId, report.payload)),
+        );
+        reports.forEach((report, index) => {
+          downloadAnalysisReport(blobs[index], analysisReportFilename(report.label));
+        });
       } else if (mode === "multi-agent") {
         if (multiAgents.length < 2 || multiAgents.length > 4) {
           setAnalysisError("Select 2–4 agents.");
           return;
         }
-        const range = multiWindowFromPreset(multiPreset, customFrom, customTo);
+        const range = multiWindowFromPreset(
+          multiPreset,
+          finiteRange(fromDatetimeLocalValue(customFrom), fromDatetimeLocalValue(customTo)),
+          Date.now(),
+        );
         if (!range) {
           setAnalysisError("Invalid custom time window.");
           return;
@@ -624,7 +559,7 @@ export function ComparePage() {
             blob: await fetchAnalysisReport(
               baseUrl,
               id,
-              buildPayload(range.from, range.to, metricType, sigma),
+              buildComparePayload(range.from, range.to, metricType, sigma),
             ),
           })),
         );
@@ -798,21 +733,21 @@ export function ComparePage() {
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={() => applyTimeShiftRange(presetTimeShift(15 * 60_000))}
+                    onClick={() => applyTimeShiftRange(presetTimeShift(WINDOW_MS["15m"], Date.now()))}
                   >
                     Last 15m vs Previous 15m
                   </Button>
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={() => applyTimeShiftRange(presetTimeShift(60 * 60_000))}
+                    onClick={() => applyTimeShiftRange(presetTimeShift(WINDOW_MS["1h"], Date.now()))}
                   >
                     Last 1h vs Previous 1h
                   </Button>
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={() => applyTimeShiftRange(presetTodayVsYesterday())}
+                    onClick={() => applyTimeShiftRange(presetTodayVsYesterday(Date.now()))}
                   >
                     Today vs Yesterday
                   </Button>
@@ -823,51 +758,23 @@ export function ComparePage() {
                     <p className="text-[10px] tracking-wide text-muted-foreground uppercase">
                       Window A (Baseline)
                     </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="flex flex-col gap-1">
-                        <Label className="text-[10px]">From</Label>
-                        <Input
-                          type="datetime-local"
-                          className="text-xs"
-                          value={winAFrom}
-                          onChange={(e) => setWinAFrom(e.target.value)}
-                        />
-                      </div>
-                      <div className="flex flex-col gap-1">
-                        <Label className="text-[10px]">To</Label>
-                        <Input
-                          type="datetime-local"
-                          className="text-xs"
-                          value={winATo}
-                          onChange={(e) => setWinATo(e.target.value)}
-                        />
-                      </div>
-                    </div>
+                    <DateRangeFields
+                      from={winAFrom}
+                      to={winATo}
+                      onFrom={setWinAFrom}
+                      onTo={setWinATo}
+                    />
                   </Card>
                   <Card size="sm" className="gap-2 px-(--card-spacing)">
                     <p className="text-[10px] tracking-wide text-muted-foreground uppercase">
                       Window B (Comparison)
                     </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="flex flex-col gap-1">
-                        <Label className="text-[10px]">From</Label>
-                        <Input
-                          type="datetime-local"
-                          className="text-xs"
-                          value={winBFrom}
-                          onChange={(e) => setWinBFrom(e.target.value)}
-                        />
-                      </div>
-                      <div className="flex flex-col gap-1">
-                        <Label className="text-[10px]">To</Label>
-                        <Input
-                          type="datetime-local"
-                          className="text-xs"
-                          value={winBTo}
-                          onChange={(e) => setWinBTo(e.target.value)}
-                        />
-                      </div>
-                    </div>
+                    <DateRangeFields
+                      from={winBFrom}
+                      to={winBTo}
+                      onFrom={setWinBFrom}
+                      onTo={setWinBTo}
+                    />
                   </Card>
                 </div>
 
@@ -925,13 +832,7 @@ export function ComparePage() {
                       onClick={() => {
                         setMultiPreset(p);
                         if (p !== "custom") {
-                          const range = windowRangeMs(
-                            p === "15m"
-                              ? 15 * 60_000
-                              : p === "1h"
-                                ? 60 * 60_000
-                                : 6 * 60 * 60_000,
-                          );
+                          const range = windowRangeMs(WINDOW_MS[p], Date.now());
                           setCustomFrom(toDatetimeLocalValue(range.from));
                           setCustomTo(toDatetimeLocalValue(range.to));
                         }
@@ -943,25 +844,13 @@ export function ComparePage() {
                 </div>
 
                 {multiPreset === "custom" && (
-                  <div className="grid grid-cols-2 gap-2 sm:max-w-md">
-                    <div className="flex flex-col gap-1">
-                      <Label className="text-[10px]">From</Label>
-                      <Input
-                        type="datetime-local"
-                        className="text-xs"
-                        value={customFrom}
-                        onChange={(e) => setCustomFrom(e.target.value)}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <Label className="text-[10px]">To</Label>
-                      <Input
-                        type="datetime-local"
-                        className="text-xs"
-                        value={customTo}
-                        onChange={(e) => setCustomTo(e.target.value)}
-                      />
-                    </div>
+                  <div className="sm:max-w-md">
+                    <DateRangeFields
+                      from={customFrom}
+                      to={customTo}
+                      onFrom={setCustomFrom}
+                      onTo={setCustomTo}
+                    />
                   </div>
                 )}
 

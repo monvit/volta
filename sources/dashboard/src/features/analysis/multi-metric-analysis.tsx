@@ -15,6 +15,7 @@ import {
 import { AnalysisResults } from "@/features/analysis/analysis-results";
 import { formatAnalysisKeyLabel } from "@/lib/analysis";
 import { fromDatetimeLocalValue, toDatetimeLocalValue, toRFC3339 } from "@/lib/compare";
+import { WINDOW_MS } from "@/lib/compare-runs";
 import { useAgentActions, useAgents, useSelectedAgentId } from "@/stores/agent-store";
 import {
   useAnalysisActions,
@@ -29,12 +30,7 @@ type WindowPreset = "15m" | "1h" | "6h" | "24h" | "custom";
 
 const MAX_SELECTED_SERIES = 8; // 8 * 7 / 2 = 28 pairs (server max is 32)
 
-const PRESET_MS: Record<Exclude<WindowPreset, "custom">, number> = {
-  "15m": 15 * 60_000,
-  "1h": 60 * 60_000,
-  "6h": 6 * 60 * 60_000,
-  "24h": 24 * 60 * 60_000,
-};
+const PRESET_MS = WINDOW_MS;
 
 interface SubmittedOptions {
   smaPeriod: number;

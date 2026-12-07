@@ -55,6 +55,44 @@ function fmtMetric(type: MetricType, v: number) {
   return unit ? `${value} ${unit}` : value;
 }
 
+function SeriesLabel({
+  color,
+  label,
+  deviceLabel,
+  baseline,
+}: {
+  color: string;
+  label: string;
+  deviceLabel?: string;
+  baseline?: boolean;
+}) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <span
+        className="size-2 shrink-0 rounded-full"
+        style={{ backgroundColor: color }}
+        aria-hidden
+      />
+      <span className="font-medium">{label}</span>
+      {deviceLabel && (
+        <Badge variant="outline" className="text-[10px]">
+          {deviceLabel}
+        </Badge>
+      )}
+      {baseline && (
+        <Badge variant="secondary" className="text-[10px]">
+          Baseline
+        </Badge>
+      )}
+    </span>
+  );
+}
+
+function edsParamText(alpha: number, beta: number, device?: string) {
+  const params = `α = ${formatEdsParam(alpha, "J⁻¹")} | β = ${formatEdsParam(beta, "s⁻¹")}`;
+  return device ? `${device}: ${params}` : params;
+}
+
 function DeltaBadge({ pct }: { pct: number | null | undefined }) {
   if (pct == null || !Number.isFinite(pct)) {
     return <span className="text-muted-foreground">—</span>;
@@ -193,24 +231,12 @@ export function AnalysisResultsPanel({
                       key={`${row.runLabel}-${row.stats.metric_type}@${row.stats.device_id}-${i}`}
                     >
                       <TableCell className={cellClass}>
-                        <span className="inline-flex flex-wrap items-center gap-2">
-                          <span
-                            className="size-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: row.color }}
-                            aria-hidden
-                          />
-                          <span className="font-medium">{row.runLabel}</span>
-                          {deviceLabel && (
-                            <Badge variant="outline" className="text-[10px]">
-                              {deviceLabel}
-                            </Badge>
-                          )}
-                          {row.isBaseline && (
-                            <Badge variant="secondary" className="text-[10px]">
-                              Baseline
-                            </Badge>
-                          )}
-                        </span>
+                        <SeriesLabel
+                          color={row.color}
+                          label={row.runLabel}
+                          deviceLabel={deviceLabel}
+                          baseline={row.isBaseline}
+                        />
                       </TableCell>
                       <TableCell className={cn(cellClass, "tabular-nums")}>
                         {formatNumber(row.stats.count, 0)}
@@ -255,10 +281,7 @@ export function AnalysisResultsPanel({
               <span>
                 k = {edsK}
                 {edsParamSummaries.length === 1 && (
-                  <>
-                    {" | "}α = {formatEdsParam(edsParamSummaries[0].alpha, "J⁻¹")}
-                    {" | "}β = {formatEdsParam(edsParamSummaries[0].beta, "s⁻¹")}
-                  </>
+                  <> | {edsParamText(edsParamSummaries[0].alpha, edsParamSummaries[0].beta)}</>
                 )}
               </span>
             ) : undefined
@@ -269,10 +292,7 @@ export function AnalysisResultsPanel({
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
               <span className="tabular-nums">
                 {edsParamSummaries
-                  .map(
-                    (p) =>
-                      `${p.device ? `${p.device}: ` : ""}α = ${formatEdsParam(p.alpha, "J⁻¹")} | β = ${formatEdsParam(p.beta, "s⁻¹")}`,
-                  )
+                  .map((p) => edsParamText(p.alpha, p.beta, p.device))
                   .join(" | ")}
               </span>
             </div>
@@ -299,24 +319,12 @@ export function AnalysisResultsPanel({
                       key={`${row.runLabel}-${row.score.metric_type}@${row.score.device_id}-${i}`}
                     >
                       <TableCell className={cellClass}>
-                        <span className="inline-flex flex-wrap items-center gap-2">
-                          <span
-                            className="size-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: row.color }}
-                            aria-hidden
-                          />
-                          <span className="font-medium">{row.runLabel}</span>
-                          {deviceLabel && (
-                            <Badge variant="outline" className="text-[10px]">
-                              {deviceLabel}
-                            </Badge>
-                          )}
-                          {row.isBaseline && (
-                            <Badge variant="secondary" className="text-[10px]">
-                              Baseline
-                            </Badge>
-                          )}
-                        </span>
+                        <SeriesLabel
+                          color={row.color}
+                          label={row.runLabel}
+                          deviceLabel={deviceLabel}
+                          baseline={row.isBaseline}
+                        />
                       </TableCell>
                       <TableCell className={cn(cellClass, "tabular-nums")}>
                         {formatEnergyJoules(row.score.energy_j)}
@@ -378,14 +386,7 @@ export function AnalysisResultsPanel({
                       key={`${item.runLabel}-${seriesKey}-${item.anomaly.timestamp_ns}-${i}`}
                     >
                       <TableCell className={cellClass}>
-                        <span className="inline-flex items-center gap-2">
-                          <span
-                            className="size-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: item.color }}
-                            aria-hidden
-                          />
-                          <span className="font-medium">{item.runLabel}</span>
-                        </span>
+                        <SeriesLabel color={item.color} label={item.runLabel} />
                       </TableCell>
                       <TableCell
                         className={cn(cellClass, "text-muted-foreground tabular-nums")}

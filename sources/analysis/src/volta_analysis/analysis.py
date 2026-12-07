@@ -250,16 +250,6 @@ def delta_mean_pct(stats: SeriesStats | None, baseline: SeriesStats | None) -> f
     return ((stats.mean - baseline.mean) / abs(baseline.mean)) * 100.0
 
 
-def delta_tone(pct: float | None) -> str:
-    if pct is None or not math.isfinite(pct):
-        return "neutral"
-    if pct <= -2:
-        return "good"
-    if pct >= 5:
-        return "bad"
-    return "neutral"
-
-
 INTERVAL_AVERAGE_METRICS = frozenset(
     {"METRIC_TYPE_CPU_POWER_PACKAGE", "METRIC_TYPE_CPU_POWER_CORES"}
 )
