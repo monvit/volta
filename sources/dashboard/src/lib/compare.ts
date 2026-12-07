@@ -62,6 +62,13 @@ export interface SeriesSummaryRow {
   min: number;
   max: number;
   deltaMeanPct?: number;
+  /** From Analysis (when available). */
+  median?: number;
+  stddev?: number;
+  first?: number;
+  last?: number;
+  /** "good" / "neutral" / "bad" relative to baseline, computed by Analysis sidecar. */
+  deltaTone?: string;
 }
 
 export function buildSeriesSummaries(

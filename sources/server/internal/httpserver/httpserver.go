@@ -217,6 +217,9 @@ type analyzeRequest struct {
 	SMAPeriod     int         `json:"sma_period"`
 	EMAPeriod     int         `json:"ema_period"`
 	Pairs         [][2]string `json:"pairs"`
+	BaselineKey   string      `json:"baseline_key"`
+	Alpha         float64     `json:"alpha"`
+	Beta          float64     `json:"beta"`
 }
 
 // POST /api/agents/{id}/analyze
@@ -239,7 +242,7 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 	}
 
 	defer r.Body.Close()
-	payload := analyzeRequest{BucketSeconds: 60, Sigma: 3, MinPoints: 8, SMAPeriod: analysis.DefaultPeriod, EMAPeriod: analysis.DefaultPeriod}
+	payload := analyzeRequest{BucketSeconds: 60, Sigma: 3, MinPoints: 8, SMAPeriod: analysis.DefaultPeriod, EMAPeriod: analysis.DefaultPeriod, Alpha: 1}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&payload); err != nil {
 		if !errors.Is(err, io.EOF) {
 			http.Error(w, "invalid request body", http.StatusBadRequest)
@@ -268,6 +271,10 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 		http.Error(w, "invalid analysis options", http.StatusBadRequest)
 		return
 	}
+	if payload.Alpha < 0 || payload.Beta < 0 {
+		http.Error(w, "invalid analysis options (alpha/beta must be >= 0)", http.StatusBadRequest)
+		return
+	}
 	if len(payload.MetricTypes) > 64 || len(payload.Pairs) > 32 {
 		http.Error(w, "too many metric types or pairs", http.StatusBadRequest)
 		return
@@ -286,6 +293,24 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 	if err != nil {
 		http.Error(w, "invalid pair", http.StatusBadRequest)
 		return
+	}
+	if payload.BaselineKey != "" {
+		metricType, deviceID, ok := parseSeriesKey(payload.BaselineKey)
+		if !ok {
+			http.Error(w, "invalid baseline_key", http.StatusBadRequest)
+			return
+		}
+		baseline := dbstore.SeriesFilter{MetricType: metricType, DeviceID: deviceID}
+		found := false
+		for _, existing := range series {
+			if existing == baseline {
+				found = true
+				break
+			}
+		}
+		if !found {
+			series = append(series, baseline)
+		}
 	}
 
 	limit := s.analyzer.MaxRows()
@@ -343,6 +368,9 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 			SMAPeriod:     payload.SMAPeriod,
 			EMAPeriod:     payload.EMAPeriod,
 			Pairs:         payload.Pairs,
+			BaselineKey:   payload.BaselineKey,
+			Alpha:         payload.Alpha,
+			Beta:          payload.Beta,
 		},
 	}
 	var result []byte

@@ -381,16 +381,24 @@ def render_pdf(result: AnalysisResult, options: AnalysisOptions) -> bytes:
     report.row(f"Source: {result.source} | Generated: {result.generated_at.isoformat()}")
     report.row(
         f"SMA period: {_label(str(options.sma_period))} samples | "
-        f"EMA period: {_label(str(options.ema_period))} samples"
+        f"EMA period: {_label(str(options.ema_period))} samples | "
+        f"EDS alpha: {_label(str(options.alpha))}, beta: {_label(str(options.beta))}"
     )
     report.section(
         "Series statistics",
         result.series,
         lambda item: (
-            f"{_series_label(item.metric_type, item.device_id)}: n={item.count} "
-            f"first={item.first:.6g} last={item.last:.6g} min={item.min:.6g} "
-            f"max={item.max:.6g} mean={item.mean:.6g} median={item.median:.6g} "
-            f"stddev={item.stddev:.6g}"
+            (
+                f"{_series_label(item.metric_type, item.device_id)}: n={item.count} "
+                f"first={item.first:.6g} last={item.last:.6g} min={item.min:.6g} "
+                f"max={item.max:.6g} mean={item.mean:.6g} median={item.median:.6g} "
+                f"stddev={item.stddev:.6g}"
+            )
+            + (
+                f" delta_mean_pct={item.delta_mean_pct:.2f}%"
+                if item.delta_mean_pct is not None
+                else ""
+            )
         ),
     )
     report.section(
@@ -414,6 +422,14 @@ def render_pdf(result: AnalysisResult, options: AnalysisOptions) -> bytes:
             f"y={_label(item.y)} vs x={_label(item.x)}: "
             f"slope={item.slope:.6g} intercept={item.intercept:.6g} "
             f"R^2={item.r_squared:.4f} n={item.n}"
+        ),
+    )
+    report.section(
+        "Energy delay scores",
+        result.energy_delays,
+        lambda item: (
+            f"{_series_label(item.metric_type, item.device_id)}: "
+            f"EDP={item.edp:.6g} ED²P={item.ed2p:.6g} EDS={item.eds:.6g}"
         ),
     )
     report.section("Moving averages", result.moving_averages, _moving_summary)

@@ -35,6 +35,9 @@ type Options struct {
 	SMAPeriod     int         `json:"sma_period"`
 	EMAPeriod     int         `json:"ema_period"`
 	Pairs         [][2]string `json:"pairs"`
+	BaselineKey   string      `json:"baseline_key,omitempty"`
+	Alpha         float64     `json:"alpha"`
+	Beta          float64     `json:"beta"`
 }
 
 type Request struct {
@@ -93,6 +96,9 @@ func (c *Client) post(ctx context.Context, path, accept string, req Request) ([]
 		req.Options.EMAPeriod = DefaultPeriod
 	}
 	if req.Options.SMAPeriod < 1 || req.Options.EMAPeriod < 1 {
+		return nil, ErrInvalidRequest
+	}
+	if req.Options.Alpha < 0 || req.Options.Beta < 0 {
 		return nil, ErrInvalidRequest
 	}
 	if req.Options.Pairs == nil {

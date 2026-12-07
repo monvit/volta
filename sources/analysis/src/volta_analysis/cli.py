@@ -32,6 +32,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-points", type=int, default=8)
     parser.add_argument("--sma-period", type=int, default=10, help="SMA window in samples")
     parser.add_argument("--ema-period", type=int, default=10, help="EMA span in samples")
+    parser.add_argument("--alpha", type=float, default=1.0, help="EDS alpha parameter (>=0)")
+    parser.add_argument("--beta", type=float, default=0.0, help="EDS beta parameter (>=0)")
+    parser.add_argument("--baseline-key", help="series used as the baseline for delta_mean_pct")
     parser.add_argument(
         "--pair",
         action="append",
@@ -66,6 +69,9 @@ def main(argv: list[str] | None = None) -> int:
             pairs=pairs,
             sma_period=args.sma_period,
             ema_period=args.ema_period,
+            baseline_key=args.baseline_key,
+            alpha=args.alpha,
+            beta=args.beta,
         )
     except (argparse.ArgumentTypeError, ValidationError) as exc:
         parser.error(str(exc))
@@ -133,6 +139,14 @@ def format_result(result: AnalysisResult) -> str:
             lines.append(
                 f"  {item.y} = {item.slope:.6g} * {item.x} + {item.intercept:.6g} "
                 f"(R^2={item.r_squared:.4f})"
+            )
+
+    if result.energy_delays:
+        lines.extend(["", "energy delay scores:"])
+        for item in result.energy_delays:
+            lines.append(
+                f"  {series_key(item.metric_type, item.device_id)}: "
+                f"EDP={item.edp:.4g} ED²P={item.ed2p:.4g} EDS={item.eds:.4g}"
             )
 
     if result.anomalies:

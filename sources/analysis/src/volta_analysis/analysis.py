@@ -14,6 +14,7 @@ from volta_analysis.model import (
     AnalysisResult,
     Anomaly,
     Correlation,
+    EnergyDelayScore,
     MovingAveragePoint,
     MovingAverageSeries,
     Point,
@@ -48,6 +49,21 @@ def run(request: AnalysisRequest) -> AnalysisResult:
         result.moving_averages.append(moving_average(points, options))
         result.anomalies.extend(detect_anomalies(points, options.sigma))
 
+    baseline_stats = result.series[0] if result.series else None
+    if options.baseline_key:
+        baseline_stats = next(
+            (
+                stats
+                for stats in result.series
+                if series_key(stats.metric_type, stats.device_id) == options.baseline_key
+            ),
+            None,
+        )
+        if baseline_stats is None:
+            result.warnings.append(f"baseline not found: {options.baseline_key}")
+    for stats in result.series:
+        stats.delta_mean_pct = delta_mean_pct(stats, baseline_stats)
+
     for x, y in options.pairs:
         if x not in grouped or y not in grouped:
             result.warnings.append(f"pair not found: {x} / {y}")
@@ -79,6 +95,14 @@ def run(request: AnalysisRequest) -> AnalysisResult:
                 n=int(xs.size),
             )
         )
+
+    for stats in result.series:
+        if "POWER" in stats.metric_type:
+            key = series_key(stats.metric_type, stats.device_id)
+            duration_sec = series_duration_seconds(grouped[key])
+            result.energy_delays.append(
+                compute_energy_delay(stats, duration_sec, options.alpha, options.beta)
+            )
 
     return result
 
@@ -195,6 +219,54 @@ def detect_anomalies(points: list[Point], sigma: float) -> list[Anomaly]:
         for point in points
         if math.isfinite(point.value) and abs(point.value - mean) / stddev > sigma
     ]
+
+
+def delta_mean_pct(stats: SeriesStats | None, baseline: SeriesStats | None) -> float | None:
+    if not stats or not baseline or baseline.mean == 0:
+        return None
+    return ((stats.mean - baseline.mean) / abs(baseline.mean)) * 100.0
+
+
+def delta_tone(pct: float | None) -> str:
+    if pct is None or not math.isfinite(pct):
+        return "neutral"
+    if pct <= -2:
+        return "good"
+    if pct >= 5:
+        return "bad"
+    return "neutral"
+
+
+def series_duration_seconds(points: list[Point]) -> float:
+    finite = [point for point in points if math.isfinite(point.value)]
+    if len(finite) < 2:
+        return 0.0
+    return max(0.0, (finite[-1].timestamp_ns - finite[0].timestamp_ns) / 1_000_000_000)
+
+
+def compute_energy_delay(
+    series_stats: SeriesStats, duration_sec: float, alpha: float, beta: float
+) -> EnergyDelayScore:
+    mean = series_stats.mean
+    if mean <= 0 or duration_sec <= 0:
+        return EnergyDelayScore(
+            metric_type=series_stats.metric_type,
+            device_id=series_stats.device_id,
+            edp=0.0,
+            ed2p=0.0,
+            eds=0.0,
+        )
+    energy = mean * duration_sec
+    edp = energy * duration_sec
+    ed2p = energy * (duration_sec**2)
+    eds = alpha * edp + beta * ed2p
+    return EnergyDelayScore(
+        metric_type=series_stats.metric_type,
+        device_id=series_stats.device_id,
+        edp=edp,
+        ed2p=ed2p,
+        eds=eds,
+    )
 
 
 def align(left: Rollup, right: Rollup) -> tuple[np.ndarray, np.ndarray]:

@@ -58,6 +58,7 @@ export function AnalysisCard() {
   const periodsValid = [smaPeriod, emaPeriod].every(
     (period) => Number.isSafeInteger(Number(period)) && Number(period) >= 1,
   );
+  const sigmaValid = Number.isFinite(sigma) && sigma > 0;
   const canRun = Boolean(
     agentId &&
     xSeries &&
@@ -67,8 +68,7 @@ export function AnalysisCard() {
     minutes <= 1e11 &&
     Number.isSafeInteger(bucketSeconds) &&
     bucketSeconds >= 1 &&
-    Number.isFinite(sigma) &&
-    sigma >= 0.1,
+    sigmaValid,
   );
 
   const onRun = async (operation: "analysis" | "report") => {
@@ -137,7 +137,7 @@ export function AnalysisCard() {
             onChange={(e) => setBucketSeconds(Number(e.target.value))}
           />
         </Field>
-        <Field id="analysis-sigma" label="Sigma">
+        <Field id="analysis-sigma" label="Sigma (z-score)">
           <Input
             id="analysis-sigma"
             type="number"
@@ -185,6 +185,7 @@ export function AnalysisCard() {
           SMA and EMA periods must be positive whole numbers.
         </p>
       )}
+      {!sigmaValid && <p className="text-xs text-destructive">Sigma must be greater than 0.</p>}
       {error && (
         <p role="alert" className="text-xs text-destructive">
           {error}

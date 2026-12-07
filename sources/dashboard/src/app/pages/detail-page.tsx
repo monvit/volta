@@ -11,7 +11,6 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { AnalysisPanel } from "@/features/analysis/analysis-panel";
 import {
   DEFAULT_DETAIL_CHART_FILTERS,
   DetailChartFilters,
@@ -320,7 +319,6 @@ export function DetailPage() {
           ? "Statistics are computed over the live window buffered since connecting."
           : "Statistics are computed over the loaded history range."}
       </p>
-      <AnalysisPanel selectedSeriesKey={detailSeriesKey ?? ""} />
     </div>
   );
 }

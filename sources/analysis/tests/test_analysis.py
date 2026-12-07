@@ -238,3 +238,60 @@ def test_moving_average_periods_require_positive_integers(field: str, value: obj
         AnalysisOptions.model_validate({field: value})
 
     assert exc_info.value.errors()[0]["loc"] == (field,)
+
+
+def test_baseline_key_controls_delta_mean_pct() -> None:
+    points = [
+        Point(metric_type=metric, device_id="system", timestamp_ns=index, value=value)
+        for metric, values in [("A", [10.0, 10.0]), ("B", [20.0, 20.0]), ("C", [5.0, 5.0])]
+        for index, value in enumerate(values)
+    ]
+
+    result = run(
+        AnalysisRequest(
+            source="database",
+            points=points,
+            options=AnalysisOptions(baseline_key="B@system"),
+        )
+    )
+
+    assert [stats.delta_mean_pct for stats in result.series] == [-50.0, 0.0, -75.0]
+    assert result.warnings == []
+
+
+def test_missing_baseline_is_reported() -> None:
+    result = run(
+        AnalysisRequest(
+            source="database",
+            points=[Point(metric_type="A", device_id="system", timestamp_ns=1, value=2.0)],
+            options=AnalysisOptions(baseline_key="missing@system"),
+        )
+    )
+
+    assert result.series[0].delta_mean_pct is None
+    assert result.warnings == ["baseline not found: missing@system"]
+
+
+def test_energy_delay_uses_observed_duration_and_standard_products() -> None:
+    points = [
+        Point(
+            metric_type="METRIC_TYPE_CPU_POWER_PACKAGE",
+            device_id="cpu:s0",
+            timestamp_ns=index * 2_000_000_000,
+            value=value,
+        )
+        for index, value in enumerate([10.0, 20.0, 30.0])
+    ]
+
+    result = run(
+        AnalysisRequest(
+            source="database",
+            points=points,
+            options=AnalysisOptions(bucket_seconds=60, alpha=0.5, beta=0.25),
+        )
+    )
+
+    score = result.energy_delays[0]
+    assert score.edp == pytest.approx(320.0)
+    assert score.ed2p == pytest.approx(1280.0)
+    assert score.eds == pytest.approx(480.0)

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-export type View = "dashboard" | "detail" | "analysis" | "compare";
+export type View = "dashboard" | "detail" | "compare";
 
 interface UiActions {
   setView: (view: View) => void;

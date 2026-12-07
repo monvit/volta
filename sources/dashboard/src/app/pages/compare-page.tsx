@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowsLeftRightIcon, DatabaseIcon, UsersIcon } from "@phosphor-icons/react";
-import { fetchAgentMetrics, MetricsUnavailableError } from "@/api/client";
+import {
+  fetchAgentMetrics,
+  fetchAnalysisReport,
+  MetricsUnavailableError,
+  runAnalysis,
+} from "@/api/client";
+import {
+  downloadAnalysisReport,
+  type AnalysisRequestPayload,
+  type AnalysisResult,
+} from "@/lib/analysis";
+import { AnalysisResultsPanel } from "@/components/charts/analysis-results-panel";
 import { ComparisonChart } from "@/components/charts/comparison-chart";
 import { ComparisonSummaryTable } from "@/components/charts/comparison-summary-table";
-import { EnergyDelayScores } from "@/components/charts/energy-delay-scores";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,7 +39,6 @@ import {
   toRFC3339,
   type RawPoint,
 } from "@/lib/compare";
-import { isPowerMetric } from "@/lib/energy";
 import { formatMetricValue, getMetricMeta } from "@/lib/metrics";
 import { MetricType } from "@/proto/gen/types/metric_pb";
 import { useAgents, useSelectedAgentId } from "@/stores/agent-store";
@@ -52,6 +61,15 @@ function presetTimeShift(durationMs: number) {
   const toA = fromB;
   const fromA = toA - durationMs;
   return { a: { from: fromA, to: toA }, b: { from: fromB, to: toB } };
+}
+
+function analysisReportFilename(label: string) {
+  const slug =
+    label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "analysis";
+  return `volta-${slug}-report.pdf`;
 }
 
 function multiWindowFromPreset(preset: MultiWindowPreset, customFrom: string, customTo: string) {
@@ -103,6 +121,15 @@ export function ComparePage() {
   const [error, setError] = useState<string | null>(null);
   const [liveNotice, setLiveNotice] = useState<string | null>(null);
 
+  const [analysisRuns, setAnalysisRuns] = useState<
+    { label: string; result: AnalysisResult }[]
+  >([]);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [reportLoading, setReportLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [sigma, setSigma] = useState(3);
+  const [alpha, setAlpha] = useState(1.0);
+  const [beta, setBeta] = useState(0.0);
   const [chartX, setChartX] = useState<number[]>([]);
   const [chartSeries, setChartSeries] = useState<
     { label: string; color: string; values: (number | null)[] }[]
@@ -116,6 +143,26 @@ export function ComparePage() {
   useEffect(() => {
     if (selectedAgentId && !agentId) setAgentId(selectedAgentId);
   }, [selectedAgentId, agentId]);
+
+  useEffect(() => {
+    setAnalysisRuns([]);
+    setAnalysisError(null);
+  }, [
+    alpha,
+    beta,
+    sigma,
+    metricType,
+    agentId,
+    mode,
+    winAFrom,
+    winATo,
+    winBFrom,
+    winBTo,
+    multiAgents,
+    multiPreset,
+    customFrom,
+    customTo,
+  ]);
 
   useEffect(() => {
     setMultiAgents((prev) => {
@@ -394,12 +441,161 @@ export function ComparePage() {
   const summaryRows = useMemo(() => buildSeriesSummaries(summaryInput), [summaryInput]);
 
   const metricLabel = getMetricMeta(metricType).label;
+  const analysisOptionsValid =
+    Number.isFinite(sigma) &&
+    sigma > 0 &&
+    Number.isFinite(alpha) &&
+    alpha >= 0 &&
+    Number.isFinite(beta) &&
+    beta >= 0;
+  const buildAnalysisRequests = useCallback(() => {
+    if (!analysisOptionsValid) {
+      setAnalysisError("Sigma must be greater than 0 and EDS parameters must be non-negative.");
+      return null;
+    }
+
+    let requests: { label: string; agentId: string; from: number; to: number }[];
+    if (mode === "time-shift") {
+      if (!agentId) {
+        setAnalysisError("Select an agent.");
+        return null;
+      }
+      const aFrom = fromDatetimeLocalValue(winAFrom);
+      const aTo = fromDatetimeLocalValue(winATo);
+      const bFrom = fromDatetimeLocalValue(winBFrom);
+      const bTo = fromDatetimeLocalValue(winBTo);
+      if (![aFrom, aTo, bFrom, bTo].every(Number.isFinite) || aTo <= aFrom || bTo <= bFrom) {
+        setAnalysisError("Check window A/B date ranges.");
+        return null;
+      }
+      requests = [
+        { label: "Window A (Baseline)", agentId, from: aFrom, to: aTo },
+        { label: "Window B (Comparison)", agentId, from: bFrom, to: bTo },
+      ];
+    } else {
+      if (multiAgents.length < 2 || multiAgents.length > 4) {
+        setAnalysisError("Select 2–4 agents.");
+        return null;
+      }
+      const range = multiWindowFromPreset(multiPreset, customFrom, customTo);
+      if (!range) {
+        setAnalysisError("Invalid custom time window.");
+        return null;
+      }
+      requests = multiAgents.map((id) => ({
+        label: id,
+        agentId: id,
+        from: range.from,
+        to: range.to,
+      }));
+    }
+
+    return requests.map((request) => ({
+      label: request.label,
+      agentId: request.agentId,
+      payload: {
+        from: toRFC3339(request.from),
+        to: toRFC3339(request.to),
+        metric_types: [metricType],
+        bucket_seconds: 60,
+        sigma,
+        min_points: 8,
+        sma_period: 10,
+        ema_period: 10,
+        alpha,
+        beta,
+        pairs: [],
+      } satisfies AnalysisRequestPayload,
+    }));
+  }, [
+    analysisOptionsValid,
+    mode,
+    agentId,
+    winAFrom,
+    winATo,
+    winBFrom,
+    winBTo,
+    multiAgents,
+    multiPreset,
+    customFrom,
+    customTo,
+    metricType,
+    sigma,
+    alpha,
+    beta,
+  ]);
+
+  const onAnalyzeClick = useCallback(async () => {
+    if (analysisLoading || reportLoading) return;
+    const requests = buildAnalysisRequests();
+    if (!requests) return;
+
+    setAnalysisLoading(true);
+    setAnalysisRuns([]);
+    setAnalysisError(null);
+    setError(null);
+
+    try {
+      const runs = await Promise.all(
+        requests.map(async (request) => ({
+          label: request.label,
+          result: await runAnalysis(baseUrl, request.agentId, request.payload),
+        })),
+      );
+      const baselineMean = runs[0]?.result.series[0]?.mean;
+      setAnalysisRuns(
+        runs.map((run) => ({
+          ...run,
+          result: {
+            ...run.result,
+            series: run.result.series.map((stats) => ({
+              ...stats,
+              delta_mean_pct:
+                baselineMean == null || baselineMean === 0
+                  ? null
+                  : ((stats.mean - baselineMean) / Math.abs(baselineMean)) * 100,
+            })),
+          },
+        })),
+      );
+    } catch (err) {
+      setAnalysisError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAnalysisLoading(false);
+    }
+  }, [analysisLoading, reportLoading, buildAnalysisRequests, baseUrl]);
+
+  const onReportClick = useCallback(async () => {
+    if (analysisLoading || reportLoading) return;
+    const requests = buildAnalysisRequests();
+    if (!requests) return;
+
+    setReportLoading(true);
+    setAnalysisError(null);
+    setError(null);
+
+    try {
+      const reports = await Promise.all(
+        requests.map(async (request) => ({
+          label: request.label,
+          blob: await fetchAnalysisReport(baseUrl, request.agentId, request.payload),
+        })),
+      );
+      for (const report of reports) {
+        downloadAnalysisReport(report.blob, analysisReportFilename(report.label));
+      }
+    } catch (err) {
+      setAnalysisError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReportLoading(false);
+    }
+  }, [analysisLoading, reportLoading, buildAnalysisRequests, baseUrl]);
 
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center gap-2">
         <ArrowsLeftRightIcon className="size-5 text-muted-foreground" />
-        <h1 className="font-heading text-lg font-medium">Compare</h1>
+        <h1 className="font-heading text-lg font-medium">Analyze</h1>
         <Badge variant="outline" className="font-mono text-[10px]">
           {metricLabel}
         </Badge>
@@ -476,6 +672,43 @@ export function ComparePage() {
               </Select>
             </div>
           )}
+
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="compare-sigma">Sigma (z-score)</Label>
+            <Input
+              id="compare-sigma"
+              type="number"
+              step="0.1"
+              min={0.1}
+              value={sigma}
+              aria-invalid={!Number.isFinite(sigma) || sigma <= 0}
+              onChange={(e) => setSigma(Number(e.target.value))}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="compare-alpha">EDS alpha</Label>
+            <Input
+              id="compare-alpha"
+              type="number"
+              step="0.1"
+              min={0}
+              value={alpha}
+              aria-invalid={!Number.isFinite(alpha) || alpha < 0}
+              onChange={(e) => setAlpha(Number(e.target.value))}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="compare-beta">EDS beta</Label>
+            <Input
+              id="compare-beta"
+              type="number"
+              step="0.1"
+              min={0}
+              value={beta}
+              aria-invalid={!Number.isFinite(beta) || beta < 0}
+              onChange={(e) => setBeta(Number(e.target.value))}
+            />
+          </div>
         </div>
 
         {mode === "time-shift" && (
@@ -658,9 +891,46 @@ export function ComparePage() {
         {summaryRows.length > 0 && (
           <ComparisonSummaryTable rows={summaryRows} metricType={loadedMetric ?? metricType} />
         )}
-        {loadedMetric != null && isPowerMetric(loadedMetric) && summaryInput.length > 0 && (
-          <EnergyDelayScores metricType={loadedMetric} series={summaryInput} />
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={analysisLoading || reportLoading || !analysisOptionsValid}
+            onClick={onAnalyzeClick}
+          >
+            {analysisLoading ? "Analyzing…" : "Run analysis"}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={analysisLoading || reportLoading || !analysisOptionsValid}
+            onClick={onReportClick}
+          >
+            {reportLoading ? "Generating…" : "Download PDF"}
+          </Button>
+        </div>
+        {!analysisOptionsValid && (
+          <p className="text-xs text-destructive">
+            Sigma must be greater than 0 and EDS parameters must be non-negative.
+          </p>
         )}
+        {analysisError && (
+          <Alert variant="destructive">
+            <AlertDescription>{analysisError}</AlertDescription>
+          </Alert>
+        )}
+        {analysisRuns.map((run) => (
+          <section key={run.label} className="flex flex-col gap-3">
+            <h3 className="font-heading text-sm font-medium">{run.label}</h3>
+            <AnalysisResultsPanel
+              result={run.result}
+              metricType={loadedMetric ?? metricType}
+              sigma={sigma}
+              alpha={alpha}
+              beta={beta}
+            />
+          </section>
+        ))}
       </Card>
     </div>
   );

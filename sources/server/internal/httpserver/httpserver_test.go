@@ -84,6 +84,9 @@ func TestAnalysisRoutesForwardOptionsAndMetrics(t *testing.T) {
 			if received.Options.SMAPeriod != 3 || received.Options.EMAPeriod != 5 {
 				t.Errorf("unexpected options: %+v", received.Options)
 			}
+			if received.Options.Alpha != 1 || received.Options.Beta != 0 {
+				t.Errorf("unexpected EDS defaults: %+v", received.Options)
+			}
 			if route == "report" && (response.Header().Get("Content-Type") != "application/pdf" || response.Header().Get("Cache-Control") != "no-store" || response.Body.String() != "%PDF-1.4\n%%EOF\n") {
 				t.Errorf("unexpected report response: %v %q", response.Header(), response.Body.String())
 			}

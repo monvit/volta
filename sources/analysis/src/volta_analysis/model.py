@@ -33,6 +33,9 @@ class AnalysisOptions(BaseModel):
     pairs: list[tuple[str, str]] = Field(default_factory=list)
     sma_period: int = Field(default=10, ge=1, strict=True)
     ema_period: int = Field(default=10, ge=1, strict=True)
+    baseline_key: str | None = None
+    alpha: float = Field(default=1.0, ge=0)
+    beta: float = Field(default=0.0, ge=0)
 
 
 class AnalysisRequest(BaseModel):
@@ -53,6 +56,7 @@ class SeriesStats(BaseModel):
     mean: float
     median: float
     stddev: float
+    delta_mean_pct: float | None = None
 
 
 class RollupPoint(BaseModel):
@@ -106,6 +110,14 @@ class Regression(BaseModel):
     n: int
 
 
+class EnergyDelayScore(BaseModel):
+    metric_type: str
+    device_id: str
+    edp: float
+    ed2p: float
+    eds: float
+
+
 class AnalysisResult(BaseModel):
     source: Source
     generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
@@ -115,4 +127,5 @@ class AnalysisResult(BaseModel):
     anomalies: list[Anomaly] = Field(default_factory=list)
     correlations: list[Correlation] = Field(default_factory=list)
     regressions: list[Regression] = Field(default_factory=list)
+    energy_delays: list[EnergyDelayScore] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)

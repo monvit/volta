@@ -2,6 +2,20 @@ import { formatClockTime, formatNumber } from "@/lib/format";
 import { CATEGORIES, getMetricMeta, type MetricCategory } from "@/lib/metrics";
 import { MetricType } from "@/proto/gen/types/metric_pb";
 
+export function downloadAnalysisReport(blob: Blob, filename = "volta-report.pdf") {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  try {
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
 export interface AnalysisRequestPayload {
   from: string;
   to: string;
@@ -11,6 +25,9 @@ export interface AnalysisRequestPayload {
   sma_period: number;
   ema_period: number;
   min_points: number;
+  baseline_key?: string;
+  alpha?: number;
+  beta?: number;
   pairs: [string, string][];
 }
 
@@ -25,6 +42,7 @@ export interface SeriesStats {
   mean: number;
   median: number;
   stddev: number;
+  delta_mean_pct?: number | null;
 }
 
 export interface RollupPoint {
@@ -66,6 +84,14 @@ export interface Regression {
   n: number;
 }
 
+export interface EnergyDelayScore {
+  metric_type: string;
+  device_id: string;
+  edp: number;
+  ed2p: number;
+  eds: number;
+}
+
 export interface MovingAveragePoint {
   timestamp_ns: number;
   sma: number | null;
@@ -87,6 +113,7 @@ export interface AnalysisResult {
   anomalies: Anomaly[];
   correlations: Correlation[];
   regressions: Regression[];
+  energy_delays: EnergyDelayScore[];
   warnings: string[];
 }
 

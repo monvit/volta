@@ -91,3 +91,26 @@ def test_cli_and_core_produce_same_result(tmp_path: Path) -> None:
     assert cli_result["series"] == json.loads(expected.model_dump_json())["series"]
     assert cli_result["correlations"] == json.loads(expected.model_dump_json())["correlations"]
     assert cli_result["warnings"] == expected.warnings
+
+
+def test_cli_passes_energy_delay_parameters(tmp_path: Path) -> None:
+    output = tmp_path / "energy.json"
+
+    exit_code = main(
+        [
+            str(FIXTURE),
+            "--alpha",
+            "2",
+            "--beta",
+            "0.5",
+            "--json",
+            "--output",
+            str(output),
+        ]
+    )
+
+    assert exit_code == 0
+    scores = json.loads(output.read_text(encoding="utf-8"))["energy_delays"]
+    assert scores
+    for score in scores:
+        assert score["eds"] == 2 * score["edp"] + 0.5 * score["ed2p"]
