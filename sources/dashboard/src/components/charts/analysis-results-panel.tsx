@@ -116,7 +116,9 @@ export function AnalysisResultsPanel({
             <TableBody>
               {result.correlations.map((c, i) => (
                 <TableRow key={`${c.x}-${c.y}-${i}`}>
-                  <TableCell>{c.x} ~ {c.y}</TableCell>
+                  <TableCell>
+                    {c.x} ~ {c.y}
+                  </TableCell>
                   <TableCell>{c.pearson_r.toFixed(3)}</TableCell>
                   <TableCell>{c.n}</TableCell>
                 </TableRow>
@@ -177,9 +179,7 @@ export function AnalysisResultsPanel({
       )}
       {result.warnings.length > 0 && (
         <div className="border border-border p-2">
-          <p className="text-xs text-muted-foreground">
-            Warnings: {result.warnings.join("; ")}
-          </p>
+          <p className="text-xs text-muted-foreground">Warnings: {result.warnings.join("; ")}</p>
         </div>
       )}
     </div>

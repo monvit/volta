@@ -121,9 +121,7 @@ export function ComparePage() {
   const [error, setError] = useState<string | null>(null);
   const [liveNotice, setLiveNotice] = useState<string | null>(null);
 
-  const [analysisRuns, setAnalysisRuns] = useState<
-    { label: string; result: AnalysisResult }[]
-  >([]);
+  const [analysisRuns, setAnalysisRuns] = useState<{ label: string; result: AnalysisResult }[]>([]);
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [reportLoading, setReportLoading] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
