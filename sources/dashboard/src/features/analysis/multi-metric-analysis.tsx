@@ -1,3 +1,4 @@
+import { CheckIcon } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +15,7 @@ import {
 } from "@/components/ui/select";
 import { AnalysisResults } from "@/features/analysis/analysis-results";
 import { formatAnalysisKeyLabel } from "@/lib/analysis";
+import { cn } from "@/lib/utils";
 import { fromDatetimeLocalValue, toDatetimeLocalValue, toRFC3339 } from "@/lib/compare";
 import { WINDOW_MS } from "@/lib/compare-runs";
 import { useAgentActions, useAgents, useSelectedAgentId } from "@/stores/agent-store";
@@ -265,7 +267,10 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
             <Label className="text-[10px] tracking-wide text-muted-foreground uppercase">
               Metrics (select 2–{MAX_SELECTED_SERIES})
             </Label>
-            <Badge variant="outline" className="text-[10px] tabular-nums">
+            <Badge
+              variant={selectedKeys.length > 0 ? "default" : "outline"}
+              className="text-[10px] tabular-nums"
+            >
               {selectedKeys.length} selected · {pairs.length}{" "}
               {pairs.length === 1 ? "pair" : "pairs"}
             </Badge>
@@ -284,10 +289,16 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
                     key={item.key}
                     type="button"
                     size="xs"
-                    variant={selected ? "secondary" : "outline"}
+                    variant={selected ? "default" : "outline"}
+                    aria-pressed={selected}
                     disabled={disabled}
+                    className={cn(
+                      selected && "font-semibold shadow-sm ring-1 ring-primary/40",
+                      !selected && "text-muted-foreground",
+                    )}
                     onClick={() => toggleSeries(item.analysisKey)}
                   >
+                    {selected ? <CheckIcon weight="bold" data-icon="inline-start" /> : null}
                     {formatAnalysisKeyLabel(item.analysisKey)}
                   </Button>
                 );
