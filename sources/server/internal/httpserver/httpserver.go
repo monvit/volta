@@ -208,15 +208,18 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 }
 
 type analyzeRequest struct {
-	From          string      `json:"from"`
-	To            string      `json:"to"`
-	MetricTypes   []int16     `json:"metric_types"`
-	BucketSeconds int         `json:"bucket_seconds"`
-	Sigma         float64     `json:"sigma"`
-	MinPoints     int         `json:"min_points"`
-	SMAPeriod     int         `json:"sma_period"`
-	EMAPeriod     int         `json:"ema_period"`
-	Pairs         [][2]string `json:"pairs"`
+	From            string                             `json:"from"`
+	To              string                             `json:"to"`
+	MetricTypes     []int16                            `json:"metric_types"`
+	BucketSeconds   int                                `json:"bucket_seconds"`
+	Sigma           float64                            `json:"sigma"`
+	MinPoints       int                                `json:"min_points"`
+	SMAPeriod       int                                `json:"sma_period"`
+	EMAPeriod       int                                `json:"ema_period"`
+	Pairs           [][2]string                        `json:"pairs"`
+	BaselineKey     string                             `json:"baseline_key"`
+	EDSK            *float64                           `json:"eds_k"`
+	EnergyBaselines map[string]analysis.EnergyBaseline `json:"energy_baselines"`
 }
 
 // POST /api/agents/{id}/analyze
@@ -268,6 +271,25 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 		http.Error(w, "invalid analysis options", http.StatusBadRequest)
 		return
 	}
+	if payload.EDSK != nil {
+		k := *payload.EDSK
+		if math.IsNaN(k) || math.IsInf(k, 0) || k <= 1 {
+			http.Error(w, "invalid analysis options (eds_k must be > 1)", http.StatusBadRequest)
+			return
+		}
+	}
+	if len(payload.EnergyBaselines) > 64 {
+		http.Error(w, "too many energy baselines", http.StatusBadRequest)
+		return
+	}
+	for key, baseline := range payload.EnergyBaselines {
+		if _, _, ok := parseSeriesKey(key); !ok ||
+			math.IsNaN(baseline.EnergyJ) || math.IsInf(baseline.EnergyJ, 0) || baseline.EnergyJ <= 0 ||
+			math.IsNaN(baseline.DurationSec) || math.IsInf(baseline.DurationSec, 0) || baseline.DurationSec <= 0 {
+			http.Error(w, "invalid energy_baselines", http.StatusBadRequest)
+			return
+		}
+	}
 	if len(payload.MetricTypes) > 64 || len(payload.Pairs) > 32 {
 		http.Error(w, "too many metric types or pairs", http.StatusBadRequest)
 		return
@@ -286,6 +308,24 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 	if err != nil {
 		http.Error(w, "invalid pair", http.StatusBadRequest)
 		return
+	}
+	if payload.BaselineKey != "" {
+		metricType, deviceID, ok := parseSeriesKey(payload.BaselineKey)
+		if !ok {
+			http.Error(w, "invalid baseline_key", http.StatusBadRequest)
+			return
+		}
+		baseline := dbstore.SeriesFilter{MetricType: metricType, DeviceID: deviceID}
+		found := false
+		for _, existing := range series {
+			if existing == baseline {
+				found = true
+				break
+			}
+		}
+		if !found {
+			series = append(series, baseline)
+		}
 	}
 
 	limit := s.analyzer.MaxRows()
@@ -337,12 +377,15 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 		Points:  rows,
 		Notices: notices,
 		Options: analysis.Options{
-			BucketSeconds: payload.BucketSeconds,
-			Sigma:         payload.Sigma,
-			MinPoints:     payload.MinPoints,
-			SMAPeriod:     payload.SMAPeriod,
-			EMAPeriod:     payload.EMAPeriod,
-			Pairs:         payload.Pairs,
+			BucketSeconds:   payload.BucketSeconds,
+			Sigma:           payload.Sigma,
+			MinPoints:       payload.MinPoints,
+			SMAPeriod:       payload.SMAPeriod,
+			EMAPeriod:       payload.EMAPeriod,
+			Pairs:           payload.Pairs,
+			BaselineKey:     payload.BaselineKey,
+			EDSK:            payload.EDSK,
+			EnergyBaselines: payload.EnergyBaselines,
 		},
 	}
 	var result []byte

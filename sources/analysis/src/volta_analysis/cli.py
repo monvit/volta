@@ -33,6 +33,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sma-period", type=int, default=10, help="SMA window in samples")
     parser.add_argument("--ema-period", type=int, default=10, help="EMA span in samples")
     parser.add_argument(
+        "--eds-k",
+        type=float,
+        default=None,
+        help="EDS k factor (>1); derives alpha and beta from baseline energy and duration",
+    )
+    parser.add_argument("--baseline-key", help="series used as the baseline for delta_mean_pct")
+    parser.add_argument(
         "--pair",
         action="append",
         default=[],
@@ -66,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
             pairs=pairs,
             sma_period=args.sma_period,
             ema_period=args.ema_period,
+            baseline_key=args.baseline_key,
+            eds_k=args.eds_k,
         )
     except (argparse.ArgumentTypeError, ValidationError) as exc:
         parser.error(str(exc))
@@ -102,6 +111,17 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _format_scaled(value: float, units: tuple[str, ...]) -> str:
+    scaled = value
+    unit = units[0]
+    for candidate in units[1:]:
+        if abs(scaled) < 1000.0:
+            break
+        scaled /= 1000.0
+        unit = candidate
+    return f"{scaled:.4g} {unit}"
+
+
 def format_result(result: AnalysisResult) -> str:
     lines = [f"source: {result.source}", "", "series:"]
     for stats in result.series:
@@ -133,6 +153,23 @@ def format_result(result: AnalysisResult) -> str:
             lines.append(
                 f"  {item.y} = {item.slope:.6g} * {item.x} + {item.intercept:.6g} "
                 f"(R^2={item.r_squared:.4f})"
+            )
+
+    if result.energy_delays:
+        lines.extend(["", "energy delay scores:"])
+        for item in result.energy_delays:
+            energy_str = _format_scaled(item.energy_j, ("J", "kJ", "MJ", "GJ"))
+            edp_str = _format_scaled(item.edp, ("J·s", "kJ·s", "MJ·s", "GJ·s", "TJ·s"))
+            ed2p_str = _format_scaled(item.ed2p, ("J·s²", "kJ·s²", "MJ·s²", "GJ·s²", "TJ·s²"))
+            eds_part = (
+                f" EDS={item.eds:.4g} (alpha={item.alpha:.4g} J^-1, beta={item.beta:.4g} s^-1)"
+                if item.eds is not None and item.alpha is not None and item.beta is not None
+                else ""
+            )
+            lines.append(
+                f"  {series_key(item.metric_type, item.device_id)}: "
+                f"E={energy_str} P_avg={item.mean_power_w:.4g} W "
+                f"EDP={edp_str} ED²P={ed2p_str}{eds_part}"
             )
 
     if result.anomalies:

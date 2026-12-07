@@ -375,24 +375,63 @@ class _Report:
         self.y -= drawing.height + _LINE_HEIGHT
 
 
+def _format_scaled(value: float, units: tuple[str, ...]) -> str:
+    scaled = value
+    unit = units[0]
+    for candidate in units[1:]:
+        if abs(scaled) < 1000.0:
+            break
+        scaled /= 1000.0
+        unit = candidate
+    return f"{scaled:.6g} {unit}"
+
+
 def render_pdf(result: AnalysisResult, options: AnalysisOptions) -> bytes:
     output = BytesIO()
     report = _Report(output)
     report.row(f"Source: {result.source} | Generated: {result.generated_at.isoformat()}")
-    report.row(
+    params_row = (
         f"SMA period: {_label(str(options.sma_period))} samples | "
         f"EMA period: {_label(str(options.ema_period))} samples"
     )
+    if options.eds_k is not None:
+        params_row += f" | EDS k: {_label(f'{options.eds_k:g}')}"
+    report.row(params_row)
+    report.section("Warnings", result.warnings, _label)
     report.section(
         "Series statistics",
         result.series,
         lambda item: (
-            f"{_series_label(item.metric_type, item.device_id)}: n={item.count} "
-            f"first={item.first:.6g} last={item.last:.6g} min={item.min:.6g} "
-            f"max={item.max:.6g} mean={item.mean:.6g} median={item.median:.6g} "
-            f"stddev={item.stddev:.6g}"
+            (
+                f"{_series_label(item.metric_type, item.device_id)}: n={item.count} "
+                f"first={item.first:.6g} last={item.last:.6g} min={item.min:.6g} "
+                f"max={item.max:.6g} mean={item.mean:.6g} median={item.median:.6g} "
+                f"stddev={item.stddev:.6g}"
+            )
+            + (
+                f" delta_mean_pct={item.delta_mean_pct:.2f}%"
+                if item.delta_mean_pct is not None
+                else ""
+            )
         ),
     )
+    if result.energy_delays:
+        report.section(
+            "Energy delay scores",
+            result.energy_delays,
+            lambda item: (
+                f"{_series_label(item.metric_type, item.device_id)}: "
+                f"E={_format_scaled(item.energy_j, ('J', 'kJ', 'MJ', 'GJ'))} "
+                f"P_avg={item.mean_power_w:.6g} W "
+                f"EDP={_format_scaled(item.edp, ('J·s', 'kJ·s', 'MJ·s', 'GJ·s', 'TJ·s'))} "
+                f"ED²P={_format_scaled(item.ed2p, ('J·s²', 'kJ·s²', 'MJ·s²', 'GJ·s²', 'TJ·s²'))}"
+                + (
+                    f" EDS={item.eds:.4g} (alpha={item.alpha:.4g} J^-1, beta={item.beta:.4g} s^-1)"
+                    if item.eds is not None and item.alpha is not None and item.beta is not None
+                    else ""
+                )
+            ),
+        )
     report.section(
         "Anomalies",
         result.anomalies,
@@ -423,6 +462,5 @@ def render_pdf(result: AnalysisResult, options: AnalysisOptions) -> bytes:
         report.row("None")
     for chart in charts:
         report.chart(chart)
-    report.section("Warnings", result.warnings, _label)
     report.canvas.save()
     return output.getvalue()

@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import { fetchAnalysisReport, runAnalysis } from "@/api/client";
-import type { AnalysisRequestPayload, AnalysisResult } from "@/lib/analysis";
+import {
+  downloadAnalysisReport,
+  type AnalysisRequestPayload,
+  type AnalysisResult,
+} from "@/lib/analysis";
 
 interface AnalysisActions {
   run: (
@@ -19,20 +23,6 @@ interface AnalysisState {
   actions: AnalysisActions;
 }
 
-function downloadReport(blob: Blob) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  try {
-    link.href = url;
-    link.download = "volta-report.pdf";
-    document.body.append(link);
-    link.click();
-  } finally {
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-}
-
 let activeRequest: AbortController | undefined;
 
 const useAnalysisStore = create<AnalysisState>((set) => ({
@@ -49,7 +39,7 @@ const useAnalysisStore = create<AnalysisState>((set) => ({
       try {
         if (operation === "report") {
           const blob = await fetchAnalysisReport(baseUrl, agentId, request, signal);
-          if (!signal.aborted) downloadReport(blob);
+          if (!signal.aborted) downloadAnalysisReport(blob);
         } else {
           const result = await runAnalysis(baseUrl, agentId, request, signal);
           if (!signal.aborted) set({ result });

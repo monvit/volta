@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowsLeftRightIcon, DatabaseIcon, UsersIcon } from "@phosphor-icons/react";
-import { fetchAgentMetrics, MetricsUnavailableError } from "@/api/client";
+import { ArrowsLeftRightIcon, ChartLineIcon, DatabaseIcon, UsersIcon } from "@phosphor-icons/react";
+import {
+  fetchAgentMetrics,
+  fetchAnalysisReport,
+  MetricsUnavailableError,
+  runAnalysis,
+} from "@/api/client";
+import { AnalysisResultsPanel, type AnalysisRun } from "@/components/charts/analysis-results-panel";
 import { ComparisonChart } from "@/components/charts/comparison-chart";
-import { ComparisonSummaryTable } from "@/components/charts/comparison-summary-table";
-import { EnergyDelayScores } from "@/components/charts/energy-delay-scores";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,9 +21,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { MultiMetricAnalysis } from "@/features/analysis/multi-metric-analysis";
+import { buildEnergyBaselines, downloadAnalysisReport } from "@/lib/analysis";
 import {
   alignOnX,
-  buildSeriesSummaries,
   COMMON_COMPARE_METRICS,
   COMPARISON_COLORS,
   fromDatetimeLocalValue,
@@ -27,51 +32,71 @@ import {
   toDatetimeLocalValue,
   toRelativeElapsed,
   toRFC3339,
-  type RawPoint,
 } from "@/lib/compare";
-import { isPowerMetric } from "@/lib/energy";
-import { formatMetricValue, getMetricMeta } from "@/lib/metrics";
+import {
+  analysisReportFilename,
+  attachDeltaAgainstBaseline,
+  buildComparePayload,
+  comparisonPayload,
+  finiteRange,
+  multiWindowFromPreset,
+  presetTimeShift,
+  presetTodayVsYesterday,
+  WINDOW_MS,
+  windowRangeMs,
+} from "@/lib/compare-runs";
+import { formatMetricValue, getMetricMeta, isPowerMetric } from "@/lib/metrics";
 import { MetricType } from "@/proto/gen/types/metric_pb";
 import { useAgents, useSelectedAgentId } from "@/stores/agent-store";
 import { useBaseUrl } from "@/stores/connection-store";
 import { useSeries } from "@/stores/metrics-store";
-
-type CompareMode = "time-shift" | "multi-agent";
+import { useCompareInitialSeriesKey, useCompareMode, useUiActions } from "@/stores/ui-store";
 
 type MultiWindowPreset = "15m" | "1h" | "6h" | "custom";
 
 const METRICS_LIMIT = 50_000;
 
-function windowRangeMs(durationMs: number, endMs = Date.now()) {
-  return { from: endMs - durationMs, to: endMs };
+interface OverlayWindow {
+  agentId: string;
+  from: number;
+  to: number;
+  label: string;
+  color: string;
 }
 
-function presetTimeShift(durationMs: number) {
-  const toB = Date.now();
-  const fromB = toB - durationMs;
-  const toA = fromB;
-  const fromA = toA - durationMs;
-  return { a: { from: fromA, to: toA }, b: { from: fromB, to: toB } };
-}
-
-function multiWindowFromPreset(preset: MultiWindowPreset, customFrom: string, customTo: string) {
-  const now = Date.now();
-  switch (preset) {
-    case "15m":
-      return windowRangeMs(15 * 60_000, now);
-    case "1h":
-      return windowRangeMs(60 * 60_000, now);
-    case "6h":
-      return windowRangeMs(6 * 60 * 60_000, now);
-    case "custom": {
-      const from = fromDatetimeLocalValue(customFrom);
-      const to = fromDatetimeLocalValue(customTo);
-      if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) {
-        return null;
-      }
-      return { from, to };
-    }
-  }
+function DateRangeFields({
+  from,
+  to,
+  onFrom,
+  onTo,
+}: {
+  from: string;
+  to: string;
+  onFrom: (value: string) => void;
+  onTo: (value: string) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      <div className="flex flex-col gap-1">
+        <Label className="text-[10px]">From</Label>
+        <Input
+          type="datetime-local"
+          className="text-xs"
+          value={from}
+          onChange={(e) => onFrom(e.target.value)}
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <Label className="text-[10px]">To</Label>
+        <Input
+          type="datetime-local"
+          className="text-xs"
+          value={to}
+          onChange={(e) => onTo(e.target.value)}
+        />
+      </div>
+    </div>
+  );
 }
 
 export function ComparePage() {
@@ -79,8 +104,10 @@ export function ComparePage() {
   const agents = useAgents();
   const selectedAgentId = useSelectedAgentId();
   const liveSeries = useSeries();
+  const mode = useCompareMode();
+  const compareInitialSeriesKey = useCompareInitialSeriesKey();
+  const { setCompareMode } = useUiActions();
 
-  const [mode, setMode] = useState<CompareMode>("time-shift");
   const [metricType, setMetricType] = useState<MetricType>(MetricType.CPU_POWER_PACKAGE);
   const [agentId, setAgentId] = useState<string>(selectedAgentId ?? "");
   const [multiAgents, setMultiAgents] = useState<string[]>(() =>
@@ -92,30 +119,52 @@ export function ComparePage() {
   );
   const [customTo, setCustomTo] = useState(() => toDatetimeLocalValue(Date.now()));
 
-  const preset15 = useMemo(() => presetTimeShift(15 * 60_000), []);
+  const preset15 = useMemo(() => presetTimeShift(WINDOW_MS["15m"], Date.now()), []);
   const [winAFrom, setWinAFrom] = useState(() => toDatetimeLocalValue(preset15.a.from));
   const [winATo, setWinATo] = useState(() => toDatetimeLocalValue(preset15.a.to));
   const [winBFrom, setWinBFrom] = useState(() => toDatetimeLocalValue(preset15.b.from));
   const [winBTo, setWinBTo] = useState(() => toDatetimeLocalValue(preset15.b.to));
 
   const [loading, setLoading] = useState(false);
+  const [reportLoading, setReportLoading] = useState(false);
   const [dbNotice, setDbNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [liveNotice, setLiveNotice] = useState<string | null>(null);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+
+  const [sigma, setSigma] = useState(3);
+  const [kText, setKText] = useState("2");
+  const [analysisRuns, setAnalysisRuns] = useState<AnalysisRun[]>([]);
+  const [submittedSigma, setSubmittedSigma] = useState(3);
+  const [submittedK, setSubmittedK] = useState<number | undefined>(undefined);
+  const [submittedShowEds, setSubmittedShowEds] = useState(false);
 
   const [chartX, setChartX] = useState<number[]>([]);
   const [chartSeries, setChartSeries] = useState<
     { label: string; color: string; values: (number | null)[] }[]
   >([]);
-  const [summaryInput, setSummaryInput] = useState<
-    { label: string; color: string; xs: number[]; ys: number[] }[]
-  >([]);
   const [loadedMetric, setLoadedMetric] = useState<MetricType | null>(null);
   const [timeAxis, setTimeAxis] = useState(false);
+
+  const isPower = isPowerMetric(metricType);
+  const showKInput = mode === "time-shift" && isPower;
+  const kValue = Number(kText);
+  const kValid = !showKInput || (Number.isFinite(kValue) && kValue > 1);
+  const sigmaValid = Number.isFinite(sigma) && sigma > 0;
+  const optionsValid = sigmaValid && kValid;
 
   useEffect(() => {
     if (selectedAgentId && !agentId) setAgentId(selectedAgentId);
   }, [selectedAgentId, agentId]);
+
+  useEffect(() => {
+    setChartX([]);
+    setChartSeries([]);
+    setLoadedMetric(null);
+    setAnalysisRuns([]);
+    setError(null);
+    setAnalysisError(null);
+    setDbNotice(null);
+  }, [mode]);
 
   useEffect(() => {
     setMultiAgents((prev) => {
@@ -144,240 +193,30 @@ export function ComparePage() {
     [metricOptions],
   );
 
+  const activeMetric = loadedMetric ?? metricType;
   const formatValue = useCallback(
     (v: number) => {
-      const { value, unit } = formatMetricValue(metricType, v);
+      const { value, unit } = formatMetricValue(activeMetric, v);
       return unit ? `${value} ${unit}` : value;
     },
-    [metricType],
+    [activeMetric],
   );
 
-  const applyAligned = useCallback(
-    (
-      aligned: ReturnType<typeof alignOnX>,
-      meta: { label: string; color: string; xs: number[]; ys: number[] }[],
-      useTimeAxis: boolean,
-      metric: MetricType,
-    ) => {
-      setChartX(aligned.x);
-      setChartSeries(
-        aligned.ys.map((values, i) => ({
-          label: meta[i]?.label ?? `Series ${i + 1}`,
-          color: meta[i]?.color ?? COMPARISON_COLORS[i % COMPARISON_COLORS.length],
-          values,
-        })),
-      );
-      setSummaryInput(meta);
-      setLoadedMetric(metric);
-      setTimeAxis(useTimeAxis);
-    },
-    [],
-  );
-
-  const clearChart = useCallback(() => {
+  const clearResults = useCallback(() => {
     setChartX([]);
     setChartSeries([]);
-    setSummaryInput([]);
     setLoadedMetric(null);
+    setAnalysisRuns([]);
   }, []);
 
-  const loadTimeShiftHistory = useCallback(async () => {
-    if (!agentId) {
-      setError("Select an agent.");
-      return;
-    }
-    const aFrom = fromDatetimeLocalValue(winAFrom);
-    const aTo = fromDatetimeLocalValue(winATo);
-    const bFrom = fromDatetimeLocalValue(winBFrom);
-    const bTo = fromDatetimeLocalValue(winBTo);
-    if (![aFrom, aTo, bFrom, bTo].every(Number.isFinite) || aTo <= aFrom || bTo <= bFrom) {
-      setError("Check window A/B date ranges.");
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-    setDbNotice(null);
-    setLiveNotice(null);
-
-    try {
-      const [ptsA, ptsB] = await Promise.all([
-        fetchAgentMetrics(baseUrl, agentId, {
-          from: toRFC3339(aFrom),
-          to: toRFC3339(aTo),
-          metricType,
-          limit: METRICS_LIMIT,
-        }),
-        fetchAgentMetrics(baseUrl, agentId, {
-          from: toRFC3339(bFrom),
-          to: toRFC3339(bTo),
-          metricType,
-          limit: METRICS_LIMIT,
-        }),
-      ]);
-
-      const rawA = parseMetricPoints(ptsA);
-      const rawB = parseMetricPoints(ptsB);
-      if (rawA.length < 2 || rawB.length < 2) {
-        setError("Not enough samples in one or both windows.");
-        clearChart();
-        return;
-      }
-
-      const relA = toRelativeElapsed(rawA, aFrom);
-      const relB = toRelativeElapsed(rawB, bFrom);
-      const aligned = alignOnX([relA, relB]);
-      const meta = [
-        {
-          label: "Window A (Baseline)",
-          color: COMPARISON_COLORS[0],
-          xs: relA.xs,
-          ys: relA.ys,
-        },
-        {
-          label: "Window B (Comparison)",
-          color: COMPARISON_COLORS[1],
-          xs: relB.xs,
-          ys: relB.ys,
-        },
-      ];
-      applyAligned(aligned, meta, false, metricType);
-    } catch (err) {
-      if (err instanceof MetricsUnavailableError) {
-        setDbNotice(err.message);
-      } else {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-      clearChart();
-    } finally {
-      setLoading(false);
-    }
-  }, [agentId, baseUrl, metricType, winAFrom, winATo, winBFrom, winBTo, applyAligned, clearChart]);
-
-  const compareLiveHalves = useCallback(() => {
-    setError(null);
-    setDbNotice(null);
-    setLiveNotice(null);
-
-    const series = Object.values(liveSeries).find((s) => s.type === metricType);
-    if (!series || series.values.length < 4) {
-      setError("No live buffer for this metric — stream data first or pick another type.");
-      clearChart();
-      return;
-    }
-
-    const mid = Math.floor(series.values.length / 2);
-    const slice = (from: number, to: number) => ({
-      times: series.times.slice(from, to),
-      values: series.values.slice(from, to),
-    });
-    const first = slice(0, mid);
-    const second = slice(mid, series.values.length);
-
-    const toRaw = (seg: { times: number[]; values: number[] }): RawPoint[] =>
-      seg.times.map((tMs, i) => ({ tMs, value: seg.values[i] }));
-
-    const rawA = toRaw(first);
-    const rawB = toRaw(second);
-    const relA = toRelativeElapsed(rawA, rawA[0]?.tMs ?? 0);
-    const relB = toRelativeElapsed(rawB, rawB[0]?.tMs ?? 0);
-    const aligned = alignOnX([relA, relB]);
-    const meta = [
-      {
-        label: "Live 1st half (Baseline)",
-        color: COMPARISON_COLORS[0],
-        xs: relA.xs,
-        ys: relA.ys,
-      },
-      {
-        label: "Live 2nd half (Comparison)",
-        color: COMPARISON_COLORS[1],
-        xs: relB.xs,
-        ys: relB.ys,
-      },
-    ];
-    applyAligned(aligned, meta, false, metricType);
-    setLiveNotice("Using the rolling live buffer — no database required.");
-  }, [liveSeries, metricType, applyAligned, clearChart]);
-
-  const loadMultiAgent = useCallback(async () => {
-    if (multiAgents.length < 2 || multiAgents.length > 4) {
-      setError("Select 2–4 agents.");
-      return;
-    }
-    const range = multiWindowFromPreset(multiPreset, customFrom, customTo);
-    if (!range) {
-      setError("Invalid custom time window.");
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-    setDbNotice(null);
-    setLiveNotice(null);
-
-    try {
-      const results = await Promise.all(
-        multiAgents.map((id) =>
-          fetchAgentMetrics(baseUrl, id, {
-            from: toRFC3339(range.from),
-            to: toRFC3339(range.to),
-            metricType,
-            limit: METRICS_LIMIT,
-          }),
-        ),
-      );
-
-      const parsed = results.map((pts, i) => ({
-        id: multiAgents[i],
-        raw: parseMetricPoints(pts),
-      }));
-
-      if (parsed.some((p) => p.raw.length < 2)) {
-        setError("Not enough samples for one or more agents.");
-        clearChart();
-        return;
-      }
-
-      const slices = parsed.map((p) => ({
-        xs: p.raw.map((r) => r.tMs / 1000),
-        ys: p.raw.map((r) => r.value),
-      }));
-      const aligned = alignOnX(slices);
-      const meta = parsed.map((p, i) => ({
-        label: p.id,
-        color: COMPARISON_COLORS[i % COMPARISON_COLORS.length],
-        xs: slices[i].xs,
-        ys: slices[i].ys,
-      }));
-      applyAligned(aligned, meta, true, metricType);
-    } catch (err) {
-      if (err instanceof MetricsUnavailableError) {
-        setDbNotice(err.message);
-      } else {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-      clearChart();
-    } finally {
-      setLoading(false);
-    }
-  }, [
-    multiAgents,
-    baseUrl,
-    metricType,
-    multiPreset,
-    customFrom,
-    customTo,
-    applyAligned,
-    clearChart,
-  ]);
-
-  const applyPreset = (durationMs: number) => {
-    const { a, b } = presetTimeShift(durationMs);
-    setWinAFrom(toDatetimeLocalValue(a.from));
-    setWinATo(toDatetimeLocalValue(a.to));
-    setWinBFrom(toDatetimeLocalValue(b.from));
-    setWinBTo(toDatetimeLocalValue(b.to));
+  const applyTimeShiftRange = (range: {
+    a: { from: number; to: number };
+    b: { from: number; to: number };
+  }) => {
+    setWinAFrom(toDatetimeLocalValue(range.a.from));
+    setWinATo(toDatetimeLocalValue(range.a.to));
+    setWinBFrom(toDatetimeLocalValue(range.b.from));
+    setWinBTo(toDatetimeLocalValue(range.b.to));
   };
 
   const toggleMultiAgent = (id: string) => {
@@ -391,7 +230,356 @@ export function ComparePage() {
     });
   };
 
-  const summaryRows = useMemo(() => buildSeriesSummaries(summaryInput), [summaryInput]);
+  const runOverlay = useCallback(
+    async (spec: {
+      windows: OverlayWindow[];
+      align: "elapsed" | "clock";
+      edsK?: number;
+      sequential: boolean;
+      shortMessage: string;
+    }) => {
+      setLoading(true);
+      setError(null);
+      setAnalysisError(null);
+      setDbNotice(null);
+      setAnalysisRuns([]);
+
+      const analysisPromise: Promise<
+        { ok: true; runs: AnalysisRun[] } | { ok: false; message: string }
+      > = (async () => {
+        try {
+          const results = [];
+          if (spec.sequential) {
+            const [firstWindow, ...rest] = spec.windows;
+            const first = await runAnalysis(
+              baseUrl,
+              firstWindow.agentId,
+              comparisonPayload(
+                firstWindow.from,
+                firstWindow.to,
+                metricType,
+                sigma,
+                "baseline",
+                spec.edsK,
+              ),
+            );
+            results.push(first);
+            const baselines =
+              spec.edsK != null ? buildEnergyBaselines(first.energy_delays) : undefined;
+            for (const window of rest) {
+              results.push(
+                await runAnalysis(
+                  baseUrl,
+                  window.agentId,
+                  comparisonPayload(
+                    window.from,
+                    window.to,
+                    metricType,
+                    sigma,
+                    "comparison",
+                    spec.edsK,
+                    baselines,
+                  ),
+                ),
+              );
+            }
+          } else {
+            results.push(
+              ...(await Promise.all(
+                spec.windows.map((window) =>
+                  runAnalysis(
+                    baseUrl,
+                    window.agentId,
+                    buildComparePayload(window.from, window.to, metricType, sigma),
+                  ),
+                ),
+              )),
+            );
+          }
+          return {
+            ok: true as const,
+            runs: attachDeltaAgainstBaseline(
+              results.map((result, index) => ({
+                label: spec.windows[index].label,
+                color: spec.windows[index].color,
+                result,
+              })),
+            ),
+          };
+        } catch (err) {
+          return { ok: false as const, message: err instanceof Error ? err.message : String(err) };
+        }
+      })();
+
+      try {
+        const points = await Promise.all(
+          spec.windows.map((window) =>
+            fetchAgentMetrics(baseUrl, window.agentId, {
+              from: toRFC3339(window.from),
+              to: toRFC3339(window.to),
+              metricType,
+              limit: METRICS_LIMIT,
+            }),
+          ),
+        );
+        const raw = points.map(parseMetricPoints);
+        if (raw.some((series) => series.length < 2)) {
+          setError(spec.shortMessage);
+          clearResults();
+          await analysisPromise;
+          return;
+        }
+
+        const slices =
+          spec.align === "elapsed"
+            ? raw.map((series, index) => toRelativeElapsed(series, spec.windows[index].from))
+            : raw.map((series) => ({
+                xs: series.map((point) => point.tMs / 1000),
+                ys: series.map((point) => point.value),
+              }));
+        const aligned = alignOnX(slices);
+        setChartX(aligned.x);
+        setChartSeries(
+          aligned.ys.map((values, index) => ({
+            label: spec.windows[index].label,
+            color: spec.windows[index].color,
+            values,
+          })),
+        );
+        setLoadedMetric(metricType);
+        setTimeAxis(spec.align === "clock");
+
+        const outcome = await analysisPromise;
+        if (outcome.ok) {
+          setAnalysisRuns(outcome.runs);
+          setSubmittedSigma(sigma);
+          setSubmittedK(spec.edsK);
+          setSubmittedShowEds(spec.edsK != null);
+        } else {
+          setAnalysisError(outcome.message);
+        }
+      } catch (err) {
+        if (err instanceof MetricsUnavailableError) {
+          setDbNotice(err.message);
+        } else {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+        clearResults();
+      } finally {
+        setLoading(false);
+      }
+    },
+    [baseUrl, clearResults, metricType, sigma],
+  );
+
+  const runTimeShiftCompareAndAnalyze = useCallback(async () => {
+    if (loading || reportLoading) return;
+    if (!optionsValid) {
+      setError(
+        showKInput
+          ? "Sigma must be greater than 0 and k must be greater than 1."
+          : "Sigma must be greater than 0.",
+      );
+      return;
+    }
+    if (!agentId) {
+      setError("Select an agent.");
+      return;
+    }
+    const a = finiteRange(fromDatetimeLocalValue(winAFrom), fromDatetimeLocalValue(winATo));
+    const b = finiteRange(fromDatetimeLocalValue(winBFrom), fromDatetimeLocalValue(winBTo));
+    if (!a || !b) {
+      setError("Check window A/B date ranges.");
+      return;
+    }
+    await runOverlay({
+      windows: [
+        {
+          agentId,
+          from: a.from,
+          to: a.to,
+          label: "Window A (Baseline)",
+          color: COMPARISON_COLORS[0],
+        },
+        {
+          agentId,
+          from: b.from,
+          to: b.to,
+          label: "Window B (Comparison)",
+          color: COMPARISON_COLORS[1],
+        },
+      ],
+      align: "elapsed",
+      edsK: isPower ? kValue : undefined,
+      sequential: true,
+      shortMessage: "Not enough samples in one or both windows.",
+    });
+  }, [
+    loading,
+    reportLoading,
+    optionsValid,
+    showKInput,
+    agentId,
+    winAFrom,
+    winATo,
+    winBFrom,
+    winBTo,
+    isPower,
+    kValue,
+    runOverlay,
+  ]);
+
+  const runMultiAgentOverlayAndAnalyze = useCallback(async () => {
+    if (loading || reportLoading) return;
+    if (!sigmaValid) {
+      setError("Sigma must be greater than 0.");
+      return;
+    }
+    if (multiAgents.length < 2 || multiAgents.length > 4) {
+      setError("Select 2–4 agents.");
+      return;
+    }
+    const range = multiWindowFromPreset(
+      multiPreset,
+      finiteRange(fromDatetimeLocalValue(customFrom), fromDatetimeLocalValue(customTo)),
+      Date.now(),
+    );
+    if (!range) {
+      setError("Invalid custom time window.");
+      return;
+    }
+
+    await runOverlay({
+      windows: multiAgents.map((id, index) => ({
+        agentId: id,
+        from: range.from,
+        to: range.to,
+        label: id,
+        color: COMPARISON_COLORS[index % COMPARISON_COLORS.length],
+      })),
+      align: "clock",
+      sequential: false,
+      shortMessage: "Not enough samples for one or more agents.",
+    });
+  }, [
+    loading,
+    reportLoading,
+    sigmaValid,
+    multiAgents,
+    multiPreset,
+    customFrom,
+    customTo,
+    runOverlay,
+  ]);
+
+  const onReportClick = useCallback(async () => {
+    if (loading || reportLoading || !optionsValid) return;
+
+    setReportLoading(true);
+    setAnalysisError(null);
+    setError(null);
+
+    try {
+      if (mode === "time-shift") {
+        if (!agentId) {
+          setAnalysisError("Select an agent.");
+          return;
+        }
+        const a = finiteRange(fromDatetimeLocalValue(winAFrom), fromDatetimeLocalValue(winATo));
+        const b = finiteRange(fromDatetimeLocalValue(winBFrom), fromDatetimeLocalValue(winBTo));
+        if (!a || !b) {
+          setAnalysisError("Check window A/B date ranges.");
+          return;
+        }
+
+        const edsK = isPower ? kValue : undefined;
+        const baselinePayload = comparisonPayload(
+          a.from,
+          a.to,
+          metricType,
+          sigma,
+          "baseline",
+          edsK,
+        );
+        const baselines = isPower
+          ? buildEnergyBaselines(
+              (await runAnalysis(baseUrl, agentId, baselinePayload)).energy_delays,
+            )
+          : undefined;
+        const reports = [
+          { label: "Window A (Baseline)", payload: baselinePayload },
+          {
+            label: "Window B (Comparison)",
+            payload: comparisonPayload(
+              b.from,
+              b.to,
+              metricType,
+              sigma,
+              "comparison",
+              edsK,
+              baselines,
+            ),
+          },
+        ];
+        const blobs = await Promise.all(
+          reports.map((report) => fetchAnalysisReport(baseUrl, agentId, report.payload)),
+        );
+        reports.forEach((report, index) => {
+          downloadAnalysisReport(blobs[index], analysisReportFilename(report.label));
+        });
+      } else if (mode === "multi-agent") {
+        if (multiAgents.length < 2 || multiAgents.length > 4) {
+          setAnalysisError("Select 2–4 agents.");
+          return;
+        }
+        const range = multiWindowFromPreset(
+          multiPreset,
+          finiteRange(fromDatetimeLocalValue(customFrom), fromDatetimeLocalValue(customTo)),
+          Date.now(),
+        );
+        if (!range) {
+          setAnalysisError("Invalid custom time window.");
+          return;
+        }
+        const reports = await Promise.all(
+          multiAgents.map(async (id) => ({
+            label: id,
+            blob: await fetchAnalysisReport(
+              baseUrl,
+              id,
+              buildComparePayload(range.from, range.to, metricType, sigma),
+            ),
+          })),
+        );
+        for (const report of reports) {
+          downloadAnalysisReport(report.blob, analysisReportFilename(report.label));
+        }
+      }
+    } catch (err) {
+      setAnalysisError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReportLoading(false);
+    }
+  }, [
+    loading,
+    reportLoading,
+    optionsValid,
+    mode,
+    agentId,
+    winAFrom,
+    winATo,
+    winBFrom,
+    winBTo,
+    isPower,
+    kValue,
+    baseUrl,
+    metricType,
+    sigma,
+    multiAgents,
+    multiPreset,
+    customFrom,
+    customTo,
+  ]);
 
   const metricLabel = getMetricMeta(metricType).label;
 
@@ -399,17 +587,19 @@ export function ComparePage() {
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center gap-2">
         <ArrowsLeftRightIcon className="size-5 text-muted-foreground" />
-        <h1 className="font-heading text-lg font-medium">Compare</h1>
-        <Badge variant="outline" className="font-mono text-[10px]">
-          {metricLabel}
-        </Badge>
+        <h1 className="font-heading text-lg font-medium">Analyze</h1>
+        {mode !== "multi-metric" && (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            {metricLabel}
+          </Badge>
+        )}
       </div>
 
       <div className="flex flex-wrap gap-2">
         <Button
           size="sm"
           variant={mode === "time-shift" ? "secondary" : "outline"}
-          onClick={() => setMode("time-shift")}
+          onClick={() => setCompareMode("time-shift")}
         >
           <DatabaseIcon className="size-4" />
           Time-Shift Overlay
@@ -417,251 +607,308 @@ export function ComparePage() {
         <Button
           size="sm"
           variant={mode === "multi-agent" ? "secondary" : "outline"}
-          onClick={() => setMode("multi-agent")}
+          onClick={() => setCompareMode("multi-agent")}
         >
           <UsersIcon className="size-4" />
           Multi-Agent Overlay
         </Button>
+        <Button
+          size="sm"
+          variant={mode === "multi-metric" ? "secondary" : "outline"}
+          onClick={() => setCompareMode("multi-metric")}
+        >
+          <ChartLineIcon className="size-4" />
+          Compare Metrics
+        </Button>
       </div>
 
-      <Card className="gap-4 p-4">
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="compare-metric">Metric</Label>
-            <Select
-              value={metricType}
-              items={metricItems}
-              onValueChange={(value) => {
-                if (value != null) setMetricType(value);
-              }}
-            >
-              <SelectTrigger id="compare-metric">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {metricItems.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {mode === "time-shift" && (
-            <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label htmlFor="compare-agent">Agent</Label>
-              <Select
-                value={agentId}
-                items={
-                  agents.length === 0
-                    ? [{ value: "", label: "No agents" }]
-                    : agents.map((agent) => ({ value: agent.id, label: agent.id }))
-                }
-                onValueChange={(value) => {
-                  if (value != null) setAgentId(value);
-                }}
-              >
-                <SelectTrigger id="compare-agent" className="font-mono">
-                  <SelectValue placeholder="No agents" />
-                </SelectTrigger>
-                <SelectContent>
-                  {agents.length === 0 && <SelectItem value="">No agents</SelectItem>}
-                  {agents.map((agent) => (
-                    <SelectItem key={agent.id} value={agent.id} className="font-mono">
-                      {agent.id}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-        </div>
-
-        {mode === "time-shift" && (
-          <div className="flex flex-col gap-4">
-            <div className="flex flex-wrap gap-2">
-              <Button size="xs" variant="outline" onClick={() => applyPreset(15 * 60_000)}>
-                Last 15m vs Previous 15m
-              </Button>
-              <Button size="xs" variant="outline" onClick={() => applyPreset(60 * 60_000)}>
-                Last 1h vs Previous 1h
-              </Button>
-              <Button size="xs" variant="secondary" onClick={compareLiveHalves}>
-                Compare live buffer halves
-              </Button>
-            </div>
-
-            <div className="grid gap-4 lg:grid-cols-2">
-              <Card size="sm" className="gap-2 px-(--card-spacing)">
-                <p className="text-[10px] tracking-wide text-muted-foreground uppercase">
-                  Window A (Baseline)
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="flex flex-col gap-1">
-                    <Label className="text-[10px]">From</Label>
-                    <Input
-                      type="datetime-local"
-                      className="text-xs"
-                      value={winAFrom}
-                      onChange={(e) => setWinAFrom(e.target.value)}
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <Label className="text-[10px]">To</Label>
-                    <Input
-                      type="datetime-local"
-                      className="text-xs"
-                      value={winATo}
-                      onChange={(e) => setWinATo(e.target.value)}
-                    />
-                  </div>
-                </div>
-              </Card>
-              <Card size="sm" className="gap-2 px-(--card-spacing)">
-                <p className="text-[10px] tracking-wide text-muted-foreground uppercase">
-                  Window B (Comparison)
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="flex flex-col gap-1">
-                    <Label className="text-[10px]">From</Label>
-                    <Input
-                      type="datetime-local"
-                      className="text-xs"
-                      value={winBFrom}
-                      onChange={(e) => setWinBFrom(e.target.value)}
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <Label className="text-[10px]">To</Label>
-                    <Input
-                      type="datetime-local"
-                      className="text-xs"
-                      value={winBTo}
-                      onChange={(e) => setWinBTo(e.target.value)}
-                    />
-                  </div>
-                </div>
-              </Card>
-            </div>
-
-            <Button size="sm" disabled={loading} onClick={loadTimeShiftHistory}>
-              {loading ? "Loading…" : "Load & compare windows"}
-            </Button>
-          </div>
-        )}
-
-        {mode === "multi-agent" && (
-          <div className="flex flex-col gap-4">
-            <div>
-              <Label className="mb-2 block text-[10px] tracking-wide text-muted-foreground uppercase">
-                Agents (2–4)
-              </Label>
-              <div className="flex flex-wrap gap-2">
-                {agents.map((a) => {
-                  const selected = multiAgents.includes(a.id);
-                  return (
-                    <Button
-                      key={a.id}
-                      type="button"
-                      size="xs"
-                      variant={selected ? "secondary" : "outline"}
-                      onClick={() => toggleMultiAgent(a.id)}
-                      className="font-mono"
-                    >
-                      {a.id}
-                    </Button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              {(["15m", "1h", "6h", "custom"] as const).map((p) => (
-                <Button
-                  key={p}
-                  size="xs"
-                  variant={multiPreset === p ? "secondary" : "outline"}
-                  onClick={() => {
-                    setMultiPreset(p);
-                    if (p !== "custom") {
-                      const range = windowRangeMs(
-                        p === "15m" ? 15 * 60_000 : p === "1h" ? 60 * 60_000 : 6 * 60 * 60_000,
-                      );
-                      setCustomFrom(toDatetimeLocalValue(range.from));
-                      setCustomTo(toDatetimeLocalValue(range.to));
-                    }
+      {mode === "multi-metric" ? (
+        <MultiMetricAnalysis initialSeriesKey={compareInitialSeriesKey} />
+      ) : (
+        <>
+          <Card className="gap-4 p-4">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="compare-metric">Metric</Label>
+                <Select
+                  value={metricType}
+                  items={metricItems}
+                  onValueChange={(value) => {
+                    if (value != null) setMetricType(value);
                   }}
                 >
-                  {p === "custom" ? "Custom" : p}
-                </Button>
-              ))}
-            </div>
+                  <SelectTrigger id="compare-metric">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {metricItems.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
 
-            {multiPreset === "custom" && (
-              <div className="grid grid-cols-2 gap-2 sm:max-w-md">
-                <div className="flex flex-col gap-1">
-                  <Label className="text-[10px]">From</Label>
+              {mode === "time-shift" && (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="compare-agent">Agent</Label>
+                  <Select
+                    value={agentId}
+                    items={
+                      agents.length === 0
+                        ? [{ value: "", label: "No agents" }]
+                        : agents.map((agent) => ({ value: agent.id, label: agent.id }))
+                    }
+                    onValueChange={(value) => {
+                      if (value != null) setAgentId(value);
+                    }}
+                  >
+                    <SelectTrigger id="compare-agent" className="font-mono">
+                      <SelectValue placeholder="No agents" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {agents.length === 0 && <SelectItem value="">No agents</SelectItem>}
+                      {agents.map((agent) => (
+                        <SelectItem key={agent.id} value={agent.id} className="font-mono">
+                          {agent.id}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="compare-sigma">Sigma (z-score)</Label>
+                <Input
+                  id="compare-sigma"
+                  type="number"
+                  step="0.1"
+                  min={0.1}
+                  value={sigma}
+                  aria-invalid={!sigmaValid}
+                  onChange={(e) => setSigma(Number(e.target.value))}
+                />
+              </div>
+
+              {showKInput && (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="compare-k">EDS k factor (&gt; 1)</Label>
                   <Input
-                    type="datetime-local"
-                    className="text-xs"
-                    value={customFrom}
-                    onChange={(e) => setCustomFrom(e.target.value)}
+                    id="compare-k"
+                    type="number"
+                    step="0.1"
+                    min={1.1}
+                    value={kText}
+                    aria-invalid={!kValid}
+                    onChange={(e) => setKText(e.target.value)}
                   />
                 </div>
-                <div className="flex flex-col gap-1">
-                  <Label className="text-[10px]">To</Label>
-                  <Input
-                    type="datetime-local"
-                    className="text-xs"
-                    value={customTo}
-                    onChange={(e) => setCustomTo(e.target.value)}
-                  />
+              )}
+            </div>
+
+            {!sigmaValid && (
+              <p className="text-xs text-destructive">Sigma must be greater than 0.</p>
+            )}
+            {showKInput && !kValid && (
+              <p className="text-xs text-destructive">EDS k factor must be greater than 1.</p>
+            )}
+
+            {mode === "time-shift" && (
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() =>
+                      applyTimeShiftRange(presetTimeShift(WINDOW_MS["15m"], Date.now()))
+                    }
+                  >
+                    Last 15m vs Previous 15m
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() =>
+                      applyTimeShiftRange(presetTimeShift(WINDOW_MS["1h"], Date.now()))
+                    }
+                  >
+                    Last 1h vs Previous 1h
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => applyTimeShiftRange(presetTodayVsYesterday(Date.now()))}
+                  >
+                    Today vs Yesterday
+                  </Button>
+                </div>
+
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <Card size="sm" className="gap-2 px-(--card-spacing)">
+                    <p className="text-[10px] tracking-wide text-muted-foreground uppercase">
+                      Window A (Baseline)
+                    </p>
+                    <DateRangeFields
+                      from={winAFrom}
+                      to={winATo}
+                      onFrom={setWinAFrom}
+                      onTo={setWinATo}
+                    />
+                  </Card>
+                  <Card size="sm" className="gap-2 px-(--card-spacing)">
+                    <p className="text-[10px] tracking-wide text-muted-foreground uppercase">
+                      Window B (Comparison)
+                    </p>
+                    <DateRangeFields
+                      from={winBFrom}
+                      to={winBTo}
+                      onFrom={setWinBFrom}
+                      onTo={setWinBTo}
+                    />
+                  </Card>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    disabled={loading || reportLoading || !optionsValid}
+                    onClick={runTimeShiftCompareAndAnalyze}
+                  >
+                    {loading ? "Loading & analyzing…" : "Compare & Analyze"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={loading || reportLoading || !optionsValid}
+                    onClick={onReportClick}
+                  >
+                    {reportLoading ? "Generating…" : "Download PDF"}
+                  </Button>
                 </div>
               </div>
             )}
 
-            <Button size="sm" disabled={loading} onClick={loadMultiAgent}>
-              {loading ? "Loading…" : "Load & overlay agents"}
-            </Button>
-          </div>
-        )}
-      </Card>
+            {mode === "multi-agent" && (
+              <div className="flex flex-col gap-4">
+                <div>
+                  <Label className="mb-2 block text-[10px] tracking-wide text-muted-foreground uppercase">
+                    Agents (2–4)
+                  </Label>
+                  <div className="flex flex-wrap gap-2">
+                    {agents.map((a) => {
+                      const selected = multiAgents.includes(a.id);
+                      return (
+                        <Button
+                          key={a.id}
+                          type="button"
+                          size="xs"
+                          variant={selected ? "secondary" : "outline"}
+                          onClick={() => toggleMultiAgent(a.id)}
+                          className="font-mono"
+                        >
+                          {a.id}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-      {dbNotice && (
-        <Alert variant="warning">
-          <AlertDescription>
-            {dbNotice} Use “Compare live buffer halves” for a live-only demo.
-          </AlertDescription>
-        </Alert>
-      )}
-      {liveNotice && <p className="text-xs text-muted-foreground">{liveNotice}</p>}
-      {error && (
-        <Alert variant="destructive">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
+                <div className="flex flex-wrap gap-2">
+                  {(["15m", "1h", "6h", "custom"] as const).map((p) => (
+                    <Button
+                      key={p}
+                      size="xs"
+                      variant={multiPreset === p ? "secondary" : "outline"}
+                      onClick={() => {
+                        setMultiPreset(p);
+                        if (p !== "custom") {
+                          const range = windowRangeMs(WINDOW_MS[p], Date.now());
+                          setCustomFrom(toDatetimeLocalValue(range.from));
+                          setCustomTo(toDatetimeLocalValue(range.to));
+                        }
+                      }}
+                    >
+                      {p === "custom" ? "Custom" : p}
+                    </Button>
+                  ))}
+                </div>
 
-      <Card className="gap-4 p-4">
-        <ComparisonChart
-          x={chartX}
-          series={chartSeries}
-          formatValue={formatValue}
-          timeAxis={timeAxis}
-          height={300}
-        />
-        {!loading && chartSeries.length === 0 && (
-          <p className="text-center text-xs text-muted-foreground">
-            Configure options above and load a comparison.
-          </p>
-        )}
-        {summaryRows.length > 0 && (
-          <ComparisonSummaryTable rows={summaryRows} metricType={loadedMetric ?? metricType} />
-        )}
-        {loadedMetric != null && isPowerMetric(loadedMetric) && summaryInput.length > 0 && (
-          <EnergyDelayScores metricType={loadedMetric} series={summaryInput} />
-        )}
-      </Card>
+                {multiPreset === "custom" && (
+                  <div className="sm:max-w-md">
+                    <DateRangeFields
+                      from={customFrom}
+                      to={customTo}
+                      onFrom={setCustomFrom}
+                      onTo={setCustomTo}
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    disabled={loading || reportLoading || !optionsValid}
+                    onClick={runMultiAgentOverlayAndAnalyze}
+                  >
+                    {loading ? "Loading & analyzing…" : "Overlay & Analyze"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={loading || reportLoading || !optionsValid}
+                    onClick={onReportClick}
+                  >
+                    {reportLoading ? "Generating…" : "Download PDF"}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Card>
+
+          {dbNotice && (
+            <Alert variant="warning">
+              <AlertDescription>{dbNotice}</AlertDescription>
+            </Alert>
+          )}
+          {error && (
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+
+          <Card className="gap-4 p-4">
+            <ComparisonChart
+              x={chartX}
+              series={chartSeries}
+              formatValue={formatValue}
+              timeAxis={timeAxis}
+              height={300}
+            />
+            {!loading && chartSeries.length === 0 && (
+              <p className="text-center text-xs text-muted-foreground">
+                Configure options above and click{" "}
+                {mode === "time-shift" ? "Compare & Analyze" : "Overlay & Analyze"}.
+              </p>
+            )}
+            {analysisError && (
+              <Alert variant="destructive">
+                <AlertDescription>{analysisError}</AlertDescription>
+              </Alert>
+            )}
+            {analysisRuns.length > 0 && (
+              <AnalysisResultsPanel
+                runs={analysisRuns}
+                metricType={loadedMetric ?? metricType}
+                sigma={submittedSigma}
+                edsK={submittedK}
+                showEds={submittedShowEds}
+              />
+            )}
+          </Card>
+        </>
+      )}
     </div>
   );
 }

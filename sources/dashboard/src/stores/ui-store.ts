@@ -1,11 +1,14 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-export type View = "dashboard" | "detail" | "analysis" | "compare";
+export type View = "dashboard" | "detail" | "compare";
+export type CompareMode = "time-shift" | "multi-agent" | "multi-metric";
 
 interface UiActions {
   setView: (view: View) => void;
   openDetail: (seriesKey: string) => void;
+  setCompareMode: (mode: CompareMode) => void;
+  openCompareMetrics: (analysisKey: string) => void;
   toggleSidebar: () => void;
 }
 
@@ -13,6 +16,8 @@ interface UiState {
   view: View;
   /** Series key (see `lib/metrics.ts#seriesKey`) shown on the detail page. */
   detailSeriesKey: string | null;
+  compareMode: CompareMode;
+  compareInitialSeriesKey: string | null;
   sidebarCollapsed: boolean;
   actions: UiActions;
 }
@@ -22,10 +27,19 @@ const useUiStore = create<UiState>()(
     (set) => ({
       view: "dashboard",
       detailSeriesKey: null,
+      compareMode: "time-shift",
+      compareInitialSeriesKey: null,
       sidebarCollapsed: false,
       actions: {
         setView: (view) => set({ view }),
         openDetail: (seriesKey) => set({ view: "detail", detailSeriesKey: seriesKey }),
+        setCompareMode: (compareMode) => set({ compareMode }),
+        openCompareMetrics: (analysisKey) =>
+          set({
+            view: "compare",
+            compareMode: "multi-metric",
+            compareInitialSeriesKey: analysisKey,
+          }),
         toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       },
     }),
@@ -38,5 +52,7 @@ const useUiStore = create<UiState>()(
 
 export const useView = () => useUiStore((s) => s.view);
 export const useDetailSeriesKey = () => useUiStore((s) => s.detailSeriesKey);
+export const useCompareMode = () => useUiStore((s) => s.compareMode);
+export const useCompareInitialSeriesKey = () => useUiStore((s) => s.compareInitialSeriesKey);
 export const useSidebarCollapsed = () => useUiStore((s) => s.sidebarCollapsed);
 export const useUiActions = () => useUiStore((s) => s.actions);
