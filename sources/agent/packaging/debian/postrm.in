@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    purge)
+        # Remove systemd enablement/runtime state, but preserve the volta
+        # account and /var/lib/volta so purge does not destroy user data.
+        if command -v deb-systemd-helper >/dev/null 2>&1; then
+            deb-systemd-helper purge volta-agent.service >/dev/null || true
+        fi
+        ;;
+esac
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || true
+fi
+
+exit 0

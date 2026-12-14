@@ -51,6 +51,7 @@ void SeriesBuffer::SetCapacity(size_t capacity) {
   samples_.reserve(capacity_);
   samples_.resize(capacity_);
   head_ = 0;
+  tail_ = 0;
 }
 
 void SeriesBuffer::Push(const Sample& sample) {
@@ -158,6 +159,13 @@ std::vector<std::pair<BufferKey, Sample>> MetricsBuffer::LatestSamples() const {
 std::vector<BufferKey> MetricsBuffer::GetAllKeys() const {
   std::lock_guard lock(mutex_);
   return keys_;
+}
+
+size_t MetricsBuffer::BufferedSampleCount() const {
+  std::lock_guard lock(mutex_);
+  size_t count = 0;
+  for (const auto& [_, series] : series_) count += series->Size();
+  return count;
 }
 
 BufferKey MetricsBuffer::MakeBufferKey(const Metric& metric) {

@@ -1,10 +1,15 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -12,7 +17,9 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/monvit/volta/server/internal/analysis"
 	commandrouter "github.com/monvit/volta/server/internal/commandRouter"
+	dbstore "github.com/monvit/volta/server/internal/db"
 	"github.com/monvit/volta/server/internal/hub"
 	"github.com/monvit/volta/server/internal/logger"
 	"github.com/monvit/volta/server/internal/registry"
@@ -21,10 +28,16 @@ import (
 
 // ── HTTP Server ───────────────────────────────────────────────────────────────
 
+type metricStore interface {
+	Query(context.Context, dbstore.QueryOptions) ([]dbstore.Point, error)
+}
+
 type HTTPServer struct {
 	registry       *registry.AgentRegistry
 	router         *commandrouter.CommandRouter
 	hub            *hub.WSHub
+	store          metricStore
+	analyzer       *analysis.Client
 	allowedOrigins []string
 	mux            *chi.Mux
 }
@@ -33,13 +46,19 @@ func NewHTTPServer(
 	registry *registry.AgentRegistry,
 	router *commandrouter.CommandRouter,
 	hub *hub.WSHub,
+	store *dbstore.Store,
+	analyzer *analysis.Client,
 	allowedOrigins []string,
 ) *HTTPServer {
 	s := &HTTPServer{
 		registry:       registry,
 		router:         router,
 		hub:            hub,
+		analyzer:       analyzer,
 		allowedOrigins: allowedOrigins,
+	}
+	if store != nil {
+		s.store = store
 	}
 	s.mux = s.routes()
 	return s
@@ -60,6 +79,9 @@ func (s *HTTPServer) routes() *chi.Mux {
 
 	mux.Route("/api", func(r chi.Router) {
 		r.Get("/agents", s.HandleListAgents)
+		r.Get("/agents/{id}/metrics", s.HandleAgentMetrics)
+		r.Post("/agents/{id}/analyze", s.HandleAnalyze)
+		r.Post("/agents/{id}/report", s.HandleReport)
 		r.Post("/agents/{id}/stream", s.HandleStreamData)
 		r.Post("/agents/{id}/send", s.HandleSendData)
 	})
@@ -133,6 +155,267 @@ func (s *HTTPServer) HandleListAgents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, &pbt.ListAgentsResponse{Agents: agents})
 }
 
+// GET /api/agents/{id}/metrics
+func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		http.Error(w, "database is disabled", http.StatusServiceUnavailable)
+		return
+	}
+
+	agentID := chi.URLParam(r, "id")
+
+	from, to, err := parseTimeRange(r)
+	if err != nil {
+		http.Error(w, "invalid from/to timestamps", http.StatusBadRequest)
+		return
+	}
+
+	var metricType *int16
+	if raw := r.URL.Query().Get("metric_type"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 || v > math.MaxInt16 {
+			http.Error(w, "invalid metric_type", http.StatusBadRequest)
+			return
+		}
+		mt := int16(v)
+		metricType = &mt
+	}
+
+	limit := 1000
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			http.Error(w, "invalid limit", http.StatusBadRequest)
+			return
+		}
+		limit = v
+	}
+
+	points, err := s.store.Query(r.Context(), dbstore.QueryOptions{
+		AgentID:    agentID,
+		MetricType: metricType,
+		From:       from,
+		To:         to,
+		Limit:      limit,
+	})
+	if err != nil {
+		logger.Error("db query failed: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"points": points})
+}
+
+type analyzeRequest struct {
+	From            string                             `json:"from"`
+	To              string                             `json:"to"`
+	MetricTypes     []int16                            `json:"metric_types"`
+	BucketSeconds   int                                `json:"bucket_seconds"`
+	Sigma           float64                            `json:"sigma"`
+	MinPoints       int                                `json:"min_points"`
+	SMAPeriod       int                                `json:"sma_period"`
+	EMAPeriod       int                                `json:"ema_period"`
+	Pairs           [][2]string                        `json:"pairs"`
+	BaselineKey     string                             `json:"baseline_key"`
+	EDSK            *float64                           `json:"eds_k"`
+	EnergyBaselines map[string]analysis.EnergyBaseline `json:"energy_baselines"`
+}
+
+// POST /api/agents/{id}/analyze
+func (s *HTTPServer) HandleAnalyze(w http.ResponseWriter, r *http.Request) {
+	s.handleAnalysis(w, r, false)
+}
+
+func (s *HTTPServer) HandleReport(w http.ResponseWriter, r *http.Request) {
+	s.handleAnalysis(w, r, true)
+}
+
+func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, report bool) {
+	if s.store == nil {
+		http.Error(w, "database is disabled", http.StatusServiceUnavailable)
+		return
+	}
+	if !s.analyzer.Enabled() {
+		http.Error(w, "analysis is disabled", http.StatusServiceUnavailable)
+		return
+	}
+
+	defer r.Body.Close()
+	payload := analyzeRequest{BucketSeconds: 60, Sigma: 3, MinPoints: 8, SMAPeriod: analysis.DefaultPeriod, EMAPeriod: analysis.DefaultPeriod}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&payload); err != nil {
+		if !errors.Is(err, io.EOF) {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+	}
+
+	fromValues := r.URL.Query()["from"]
+	if payload.From != "" {
+		fromValues = []string{payload.From}
+	}
+	toValues := r.URL.Query()["to"]
+	if payload.To != "" {
+		toValues = []string{payload.To}
+	}
+	from, to, err := parseTimeRangeValues(fromValues, toValues)
+	if err != nil {
+		http.Error(w, "invalid from/to timestamps", http.StatusBadRequest)
+		return
+	}
+	if !from.Before(to) {
+		http.Error(w, "from must be before to", http.StatusBadRequest)
+		return
+	}
+	if payload.BucketSeconds < 1 || payload.Sigma <= 0 || payload.MinPoints < 2 || payload.SMAPeriod < 1 || payload.EMAPeriod < 1 {
+		http.Error(w, "invalid analysis options", http.StatusBadRequest)
+		return
+	}
+	if payload.EDSK != nil {
+		k := *payload.EDSK
+		if math.IsNaN(k) || math.IsInf(k, 0) || k <= 1 {
+			http.Error(w, "invalid analysis options (eds_k must be > 1)", http.StatusBadRequest)
+			return
+		}
+	}
+	if len(payload.EnergyBaselines) > 64 {
+		http.Error(w, "too many energy baselines", http.StatusBadRequest)
+		return
+	}
+	for key, baseline := range payload.EnergyBaselines {
+		if _, _, ok := parseSeriesKey(key); !ok ||
+			math.IsNaN(baseline.EnergyJ) || math.IsInf(baseline.EnergyJ, 0) || baseline.EnergyJ <= 0 ||
+			math.IsNaN(baseline.DurationSec) || math.IsInf(baseline.DurationSec, 0) || baseline.DurationSec <= 0 {
+			http.Error(w, "invalid energy_baselines", http.StatusBadRequest)
+			return
+		}
+	}
+	if len(payload.MetricTypes) > 64 || len(payload.Pairs) > 32 {
+		http.Error(w, "too many metric types or pairs", http.StatusBadRequest)
+		return
+	}
+
+	allowed := make(map[int16]struct{}, len(payload.MetricTypes))
+	for _, metricType := range payload.MetricTypes {
+		name, ok := pbt.MetricType_name[int32(metricType)]
+		if !ok || name == "METRIC_TYPE_UNSPECIFIED" {
+			http.Error(w, "invalid metric_type", http.StatusBadRequest)
+			return
+		}
+		allowed[metricType] = struct{}{}
+	}
+	series, err := analysisSeries(payload.Pairs)
+	if err != nil {
+		http.Error(w, "invalid pair", http.StatusBadRequest)
+		return
+	}
+	if payload.BaselineKey != "" {
+		metricType, deviceID, ok := parseSeriesKey(payload.BaselineKey)
+		if !ok {
+			http.Error(w, "invalid baseline_key", http.StatusBadRequest)
+			return
+		}
+		baseline := dbstore.SeriesFilter{MetricType: metricType, DeviceID: deviceID}
+		found := false
+		for _, existing := range series {
+			if existing == baseline {
+				found = true
+				break
+			}
+		}
+		if !found {
+			series = append(series, baseline)
+		}
+	}
+
+	limit := s.analyzer.MaxRows()
+	points, err := s.store.Query(r.Context(), dbstore.QueryOptions{
+		AgentID:     chi.URLParam(r, "id"),
+		MetricTypes: payload.MetricTypes,
+		Series:      series,
+		From:        from,
+		To:          to,
+		Limit:       limit,
+		Newest:      true,
+	})
+	if err != nil {
+		logger.Error("db query failed: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	rows := make([]analysis.Point, 0, len(points))
+	for _, point := range points {
+		if len(allowed) > 0 {
+			if _, ok := allowed[point.MetricType]; !ok {
+				continue
+			}
+		}
+		name, ok := pbt.MetricType_name[int32(point.MetricType)]
+		if !ok || name == "METRIC_TYPE_UNSPECIFIED" {
+			continue
+		}
+		deviceID := "system"
+		if point.DeviceID != nil && *point.DeviceID != "" {
+			deviceID = *point.DeviceID
+		}
+		rows = append(rows, analysis.Point{
+			MetricType:  name,
+			DeviceID:    deviceID,
+			TimestampNS: point.TS.UnixNano(),
+			Value:       point.Value,
+		})
+	}
+
+	var notices []string
+	if len(points) >= limit {
+		notices = []string{fmt.Sprintf("truncated to the newest %d samples", limit)}
+	}
+
+	req := analysis.Request{
+		Source:  "database",
+		Points:  rows,
+		Notices: notices,
+		Options: analysis.Options{
+			BucketSeconds:   payload.BucketSeconds,
+			Sigma:           payload.Sigma,
+			MinPoints:       payload.MinPoints,
+			SMAPeriod:       payload.SMAPeriod,
+			EMAPeriod:       payload.EMAPeriod,
+			Pairs:           payload.Pairs,
+			BaselineKey:     payload.BaselineKey,
+			EDSK:            payload.EDSK,
+			EnergyBaselines: payload.EnergyBaselines,
+		},
+	}
+	var result []byte
+	if report {
+		result, err = s.analyzer.Report(r.Context(), req)
+	} else {
+		result, err = s.analyzer.Analyze(r.Context(), req)
+	}
+	switch {
+	case errors.Is(err, analysis.ErrInvalidRequest):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, analysis.ErrDisabled):
+		http.Error(w, "analysis is disabled", http.StatusServiceUnavailable)
+	case errors.Is(err, analysis.ErrUnavailable):
+		logger.Error("analysis service unavailable: %v", err)
+		http.Error(w, "analysis service unavailable", http.StatusBadGateway)
+	case err != nil:
+		logger.Error("analysis failed: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+	case report:
+		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Disposition", `attachment; filename="report.pdf"`)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Write(result)
+	default:
+		writeJSON(w, http.StatusOK, json.RawMessage(result))
+	}
+}
+
 // POST /api/agents/{id}/stream
 func (s *HTTPServer) HandleStreamData(w http.ResponseWriter, r *http.Request) {
 	agentID := chi.URLParam(r, "id")
@@ -203,4 +486,66 @@ func readBody(r *http.Request) []byte {
 	defer r.Body.Close()
 	data, _ := io.ReadAll(r.Body)
 	return data
+}
+
+func analysisSeries(pairs [][2]string) ([]dbstore.SeriesFilter, error) {
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	seen := make(map[dbstore.SeriesFilter]struct{}, len(pairs)*2)
+	series := make([]dbstore.SeriesFilter, 0, len(pairs)*2)
+	for _, pair := range pairs {
+		for _, key := range pair {
+			metricType, deviceID, ok := parseSeriesKey(key)
+			if !ok {
+				return nil, errors.New("invalid pair")
+			}
+			filter := dbstore.SeriesFilter{MetricType: metricType, DeviceID: deviceID}
+			if _, exists := seen[filter]; exists {
+				continue
+			}
+			seen[filter] = struct{}{}
+			series = append(series, filter)
+		}
+	}
+	return series, nil
+}
+
+func parseSeriesKey(key string) (int16, string, bool) {
+	metric, device, ok := strings.Cut(key, "@")
+	if !ok || metric == "" || device == "" || metric == "METRIC_TYPE_UNSPECIFIED" {
+		return 0, "", false
+	}
+	value, known := pbt.MetricType_value[metric]
+	if !known || value < 0 || value > math.MaxInt16 {
+		return 0, "", false
+	}
+	return int16(value), device, true
+}
+
+func parseTimeRange(r *http.Request) (time.Time, time.Time, error) {
+	return parseTimeRangeValues(r.URL.Query()["from"], r.URL.Query()["to"])
+}
+
+func parseTimeRangeValues(fromValues, toValues []string) (time.Time, time.Time, error) {
+	to := time.Now()
+	from := to.Add(-time.Hour)
+
+	for _, v := range fromValues {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+		from = t
+	}
+
+	for _, v := range toValues {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+		to = t
+	}
+
+	return from.UTC(), to.UTC(), nil
 }

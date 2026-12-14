@@ -1,13 +1,19 @@
+#include <atomic>
 #include <iostream>
 #include <string>
 
+#include "cli/cli.h"
 #include "client/volta_collector_client.h"
 #include "collectors/collector.h"
 #include "config/config.h"
 #include "config/config_loader.h"
+#include "config/config_resolution.h"
+#include "logger/logger_builder.h"
 #include "scheduler.h"
 
 using namespace volta::agent;
+using logging::LogLevel;
+
 static void on_signal(int) { g_running = 0; }
 
 void install_signal_handlers() {
@@ -20,75 +26,79 @@ void install_signal_handlers() {
   sigaction(SIGTERM, &sa, nullptr);
 }
 
-int cli_mode(int argc, const char* argv[]) {
-  if (argc < 2) return 1;
+int agent_mode(int argc, const char* const* argv) {
+  config::Config default_config;
+  auto logger = logging::BuildLogger(default_config);
 
-  MessageQueue msq("/volta_agent_command_queue", MessageQueue::Role::Sender,
-                   {});
-  std::string command(argv[1]);
+  auto cli_options = cli::ParseAgentOptions(argc, argv);
+  if (!cli_options) {
+    logger->Log(LogLevel::ERROR_LEVEL, "Invalid arguments (try --help)");
+    return 2;
+  }
+  if (cli_options->show_help) {
+    cli::PrintAgentHelp(argv[0]);
+    return 0;
+  }
 
-  if (command == "export") {
-    if (argc < 3) return 1;
-    std::string subcommand(argv[2]);
-
-    if (subcommand == "start") {
-      std::string file("");
-      if (argc >= 4) {
-        std::filesystem::path fp(argv[3]);
-        file = std::filesystem::absolute(fp).string();
-      }
-      std::string message = std::format("dump_start;{}", file);
-      // std::string message = "dump_start";
-      msq.send(message);
-      std::cout << "Message " << message << " sent" << std::endl;
-      return 0;
-    }
-
-    if (subcommand == "stop") {
-      msq.send("dump_end");
-      std::cout << "Message dump_end sent" << std::endl;
-      return 0;
-    }
-
+  config::ResolvedConfig resolved;
+  try {
+    resolved = config::ResolveConfig(cli_options->config_path);
+  } catch (const config::ResolutionError& e) {
+    logger->Log(LogLevel::ERROR_LEVEL, "{}", e.what());
     return 1;
   }
 
-  return 1;
-}
-
-int agent_mode() {
   install_signal_handlers();
   try {
-    auto config = config::ConfigLoader::LoadConfig();
+    auto agent_config = config::ConfigLoader::LoadConfig(resolved.path);
+    if (cli_options->log_level) {
+      agent_config.log_level = *cli_options->log_level;
+    }
+    logger = logging::BuildLogger(agent_config);
+
+    if (resolved.source == config::ConfigSource::kBuiltinDefaults) {
+      logger->Log(LogLevel::INFO_LEVEL, "Config source: {}",
+                  config::ConfigSourceToString(resolved.source));
+    } else {
+      logger->Log(LogLevel::INFO_LEVEL, "Config source: {} ({})",
+                  config::ConfigSourceToString(resolved.source),
+                  resolved.path->string());
+    }
+
+    collectors::CollectorRegistry::Instance().SetLoggers(*logger);
 
     auto active_collectors = collectors::CollectorRegistry::Instance().Resolve(
-        config.requestedMetrics);
+        agent_config.requestedMetrics);
 
     std::shared_ptr<MetricsBuffer> buffer =
-        std::make_shared<MetricsBuffer>(config);
-    Scheduler scheduler(config, std::move(active_collectors), buffer);
+        std::make_shared<MetricsBuffer>(agent_config);
+    std::atomic<bool> server_connected = false;
+    Scheduler scheduler(agent_config, std::move(active_collectors), buffer,
+                        server_connected, logger->WithName("Scheduler"));
 
-    std::jthread grpc_thread([&scheduler, &config, &buffer]() {
+    auto grpc_logger = logger->WithName("gRPC");
+    std::jthread grpc_thread([logger = std::move(grpc_logger), &agent_config,
+                              &buffer, &server_connected]() {
       if (auto channel = client::Client::CreateChannel(
-              config.server_address + ":" +
-              std::to_string(config.server_port))) {
-        client::Client grpc_client(channel, config, buffer);
+              agent_config.server_address + ":" +
+              std::to_string(agent_config.server_port))) {
+        server_connected.store(true);
+        client::Client grpc_client(channel, agent_config, buffer,
+                                   logger->WithName("gRPC Client"));
         grpc_client.Connect();
+        server_connected.store(false);
       } else {
-        std::cerr
-            << "Failed to create gRPC channel, falling back to local dashboard"
-            << std::endl;
-        scheduler.print_dashboard.store(true);
+        logger->Log(LogLevel::ERROR_LEVEL, "Failed to create gRPC channel");
       }
     });
 
     scheduler.Run();
 
   } catch (const std::exception& e) {
-    std::cerr << "CRITICAL ERROR: " << e.what() << std::endl;
+    logger->Log(LogLevel::ERROR_LEVEL, "Critical error: {}", e.what());
     return 1;
   }
-  std::cout << "Agent exited successfully" << std::endl;
+  logger->Log(LogLevel::INFO_LEVEL, "Agent exited successfully");
   return 0;
 }
 
@@ -96,8 +106,11 @@ int main(int argc, const char* argv[]) {
   std::string program_name(argv[0]);
 
   if (program_name.ends_with("volta"))
-    return cli_mode(argc, argv);
+    return cli::RunVoltaCli(argc, argv);
   else if (program_name.ends_with("voltad"))
-    return agent_mode();
+    return agent_mode(argc, argv);
+  std::cerr << "This is a busy box style binary.\nLink it as \"volta\" or "
+               "\"voltad\" to run."
+            << std::endl;
   return 1;
 }

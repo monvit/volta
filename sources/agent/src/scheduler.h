@@ -1,6 +1,7 @@
 #ifndef VOLTA_AGENT_SRC_SCHEDULER_H_
 #define VOLTA_AGENT_SRC_SCHEDULER_H_
 
+#include <atomic>
 #include <csignal>
 #include <memory>
 #include <string>
@@ -9,8 +10,9 @@
 #include "buffer.h"
 #include "collectors/collector.h"
 #include "config/config.h"
+#include "control/control_socket.h"
 #include "exporter.h"
-#include "message_queue.h"
+#include "logger/logger.h"
 #include "metric.h"
 
 extern volatile sig_atomic_t g_running;
@@ -22,7 +24,9 @@ class Scheduler {
  public:
   explicit Scheduler(const config::Config& config,
                      std::vector<collectors::Collector*>&& collectors,
-                     std::shared_ptr<MetricsBuffer> buffer);
+                     std::shared_ptr<MetricsBuffer> buffer,
+                     std::atomic<bool>& server_connected,
+                     std::unique_ptr<logging::Logger> logger);
 
   void Run();
 
@@ -32,11 +36,13 @@ class Scheduler {
   void PrintDashboard();
   static std::string DescribeKey(const BufferKey& key);
 
+  std::unique_ptr<logging::Logger> logger_;
   std::vector<collectors::Collector*> collectors_;
   const config::Config& config_;
   std::shared_ptr<MetricsBuffer> buffer_;
-  MessageQueue ms_queue_;
+  std::atomic<bool>& server_connected_;
   Exporter exporter_;
+  control::ControlSocket control_socket_;
 };
 
 }  // namespace agent

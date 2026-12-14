@@ -14,3 +14,17 @@ out/
 # --- Server ---
 sources/server/pb/
 sources/server/server
+sources/server/tmp
+
+# --- Nix ---
+result
+result-*
+/data/
+
+# --- Analysis ---
+sources/analysis/.venv/
+sources/analysis/.pytest_cache/
+sources/analysis/.ruff_cache/
+**/__pycache__/
+
+volta-document

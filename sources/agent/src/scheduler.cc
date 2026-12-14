@@ -5,49 +5,87 @@
 #include <iostream>
 #include <sstream>
 #include <thread>
+#include <utility>
+#include <variant>
+
+#include "config/config_loader.h"
+#include "control/control_command.h"
+#include "control/control_socket_path.h"
 
 volatile sig_atomic_t g_running = 1;
 
 namespace volta {
 namespace agent {
 
+using logging::LogLevel;
+
 Scheduler::Scheduler(const config::Config& config,
                      std::vector<collectors::Collector*>&& collectors,
-                     std::shared_ptr<MetricsBuffer> buffer)
-    : collectors_(std::move(collectors)),
+                     std::shared_ptr<MetricsBuffer> buffer,
+                     std::atomic<bool>& server_connected,
+                     std::unique_ptr<logging::Logger> logger)
+    : logger_(std::move(logger)),
+      collectors_(std::move(collectors)),
       config_(config),
       buffer_(buffer),
+      server_connected_(server_connected),
       exporter_(config),
-      ms_queue_("/volta_agent_command_queue", MessageQueue::Role::Receiver,
-                {}) {}
+      control_socket_(
+          control::ResolveControlSocketPath(control::ControlPathSide::kDaemon)
+              .string(),
+          logger_->WithName("ControlSocket")) {}
 
 void Scheduler::Run() {
-  for (auto collector : collectors_) {
-    collector->Init();
-  }
+  logger_->Log(LogLevel::INFO_LEVEL,
+               "Starting collection loop (Interval: {} ms)",
+               config_.collection_interval.count());
 
-  std::cout << "Starting collection loop (Interval: "
-            << config_.collection_interval.count() << "ms)..." << std::endl;
-  ms_queue_.listen([this](std::string_view message) {
-    if (message.starts_with("dump_start")) {
-      std::optional<std::string> path = std::nullopt;
-      if (message.size() > 11) {
-        int path_start = message.find(";");
-        message.remove_prefix(path_start + 1);
-        path = message;
+  control_socket_.Listen([this](std::string_view message)
+                             -> control::ControlReply {
+    auto command = control::Decode(message);
+    if (!command) {
+      logger_->Log(LogLevel::WARNING_LEVEL,
+                   "control socket: unrecognized command");
+      return {false, "Unrecognized command"};
+    }
+    if (const auto* start = std::get_if<control::DumpStart>(&*command)) {
+      auto reply = FormatDumpReply(exporter_.StartDump(start->path));
+      logger_->Log(reply.ok ? LogLevel::INFO_LEVEL : LogLevel::WARNING_LEVEL,
+                   "{}", reply.message);
+      return reply;
+    }
+    if (const auto* status = std::get_if<control::Status>(&*command)) {
+      std::ostringstream message;
+      message << "Agent: running\n"
+              << "Buffered samples: " << buffer_->BufferedSampleCount() << "\n";
+      if (server_connected_.load()) {
+        message << "Server: connected (" << config_.server_address << ':'
+                << config_.server_port << ")\n";
+      } else {
+        message << "Server: disconnected\n";
       }
-      std::cout << "path: " << *path << std::endl;
-      this->exporter_.StartDump(path);
+      if (status->verbose) {
+        message << "Loaded configuration:\n"
+                << config::ConfigLoader::SerializeConfig(config_);
+      }
+      return {true, message.str()};
     }
-    if (message.starts_with("dump_end")) {
-      this->exporter_.EndDump();
+    if (std::get_if<control::DumpEnd>(&*command)) {
+      auto reply = FormatDumpReply(exporter_.EndDump());
+      logger_->Log(LogLevel::INFO_LEVEL, "{}", reply.message);
+      return reply;
     }
+    logger_->Log(LogLevel::WARNING_LEVEL, "control socket: unhandled command");
+    return {false, "Unhandled command"};
   });
+
+  std::vector<Metric> metrics;
+  metrics.reserve(config_.requestedMetrics.size());
+
   while (g_running) {
     for (const auto& collector : collectors_) {
-      // TODO: make the metrics collect into a preallocated tray
-      //       instead of allocating new memory for each collection
-      auto metrics = collector->Collect();
+      metrics.clear();
+      collector->Collect(metrics);
       buffer_->AddMetrics(metrics);
       exporter_.Dump(metrics);
     }
@@ -56,8 +94,12 @@ void Scheduler::Run() {
 
     std::this_thread::sleep_for(config_.collection_interval);
   }
-  exporter_.EndDump();
-  ms_queue_.stop_listening();
+  // Stop accepting control commands before closing the dump so a late
+  // dump_start cannot open a file after shutdown cleanup.
+  control_socket_.StopListening();
+  if (auto stopped = exporter_.EndDump()) {
+    logger_->Log(LogLevel::INFO_LEVEL, "Dump stopped: {}", stopped->string());
+  }
 }
 
 std::string Scheduler::DescribeKey(const BufferKey& key) {

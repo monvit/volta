@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { ChartLineIcon, SpinnerIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -58,10 +59,10 @@ export function ConnectionPage() {
           </div>
 
           {status === "error" && lastError && (
-            <div className="flex items-start gap-2 bg-destructive/10 p-2 text-xs text-destructive">
-              <WarningCircleIcon className="mt-0.5 size-3.5 shrink-0" />
-              <span>{lastError}</span>
-            </div>
+            <Alert variant="destructive">
+              <WarningCircleIcon />
+              <AlertDescription>{lastError}</AlertDescription>
+            </Alert>
           )}
 
           <Button type="submit" disabled={connecting}>

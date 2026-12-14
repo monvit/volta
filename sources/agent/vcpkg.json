@@ -5,7 +5,9 @@
   "dependencies": [
     "fmt",
     "grpc",
+    "gtest",
     "protobuf",
-    "tomlplusplus"
+    "tomlplusplus",
+    "spdlog"
   ]
 }
