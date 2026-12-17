@@ -69,6 +69,7 @@ func (f *fakeAgentStore) TouchAgentLastSeen(_ context.Context, id string, _ time
 func TestConnectExtractsAgentHelloAndPersistsBeforeActivate(t *testing.T) {
 	const id = "11111111-1111-1111-1111-111111111111"
 	reg := &registry.AgentRegistry{}
+	bus := eventbus.New()
 	var seenHiddenDuringUpsert, sawDeadline bool
 	store := &fakeAgentStore{
 		onUpsert: func(ctx context.Context, agentID string) {
@@ -78,9 +79,11 @@ func TestConnectExtractsAgentHelloAndPersistsBeforeActivate(t *testing.T) {
 	}
 	srv := &GRPCServer{
 		registry: reg,
-		bus:      eventbus.New(),
+		bus:      bus,
 		store:    store,
 	}
+
+	sub := bus.Subscribe(id)
 
 	baseCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -113,11 +116,18 @@ func TestConnectExtractsAgentHelloAndPersistsBeforeActivate(t *testing.T) {
 	if len(store.touched) != 1 || store.touched[0] != id {
 		t.Fatalf("expected TouchAgentLastSeen on disconnect, got %v", store.touched)
 	}
+	select {
+	case _, ok := <-sub.Ch():
+		if ok {
+			t.Fatalf("expected subscriber channel to be closed on disconnect")
+		}
+	default:
+		t.Fatalf("expected subscriber channel to be closed immediately on disconnect")
+	}
 	if reg.Get(id) != nil {
 		t.Errorf("expected agent removed from registry after disconnect")
 	}
 }
-
 func TestHandshakeBackwardCompatibleWithoutAgentHello(t *testing.T) {
 	reg := &registry.AgentRegistry{}
 	srv := &GRPCServer{registry: reg, bus: eventbus.New()}

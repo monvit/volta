@@ -32,6 +32,7 @@ import {
   historyAnchorMs,
   isAgentOffline,
   isAgentOnline,
+  multiAgentHistoryAnchorMs,
 } from "@/lib/agents";
 import {
   buildEnergyBaselines,
@@ -133,16 +134,36 @@ export function ComparePage() {
     agents.slice(0, 2).map((a) => a.id),
   );
   const [multiPreset, setMultiPreset] = useState<MultiWindowPreset>("1h");
-  const [customFrom, setCustomFrom] = useState(() =>
-    toDatetimeLocalValue(Date.now() - 60 * 60_000),
-  );
-  const [customTo, setCustomTo] = useState(() => toDatetimeLocalValue(Date.now()));
 
-  const preset15 = useMemo(() => presetTimeShift(WINDOW_MS["15m"], Date.now()), []);
-  const [winAFrom, setWinAFrom] = useState(() => toDatetimeLocalValue(preset15.a.from));
-  const [winATo, setWinATo] = useState(() => toDatetimeLocalValue(preset15.a.to));
-  const [winBFrom, setWinBFrom] = useState(() => toDatetimeLocalValue(preset15.b.from));
-  const [winBTo, setWinBTo] = useState(() => toDatetimeLocalValue(preset15.b.to));
+  const [initialWindows] = useState(() => {
+    const initialMultiIds = agents.slice(0, 2).map((a) => a.id);
+    const multiRange = windowRangeMs(
+      WINDOW_MS["1h"],
+      multiAgentHistoryAnchorMs(agents, initialMultiIds),
+    );
+    const initialAgent = agents.find((a) => a.id === (selectedAgentId ?? "")) ?? null;
+    const shiftRange = presetTimeShift(
+      WINDOW_MS["15m"],
+      historyAnchorMs(isAgentOffline(initialAgent), agentLastSeenMs(initialAgent)),
+    );
+    return { multiRange, shiftRange };
+  });
+
+  const [customFrom, setCustomFrom] = useState(() =>
+    toDatetimeLocalValue(initialWindows.multiRange.from),
+  );
+  const [customTo, setCustomTo] = useState(() =>
+    toDatetimeLocalValue(initialWindows.multiRange.to),
+  );
+
+  const [winAFrom, setWinAFrom] = useState(() =>
+    toDatetimeLocalValue(initialWindows.shiftRange.a.from),
+  );
+  const [winATo, setWinATo] = useState(() => toDatetimeLocalValue(initialWindows.shiftRange.a.to));
+  const [winBFrom, setWinBFrom] = useState(() =>
+    toDatetimeLocalValue(initialWindows.shiftRange.b.from),
+  );
+  const [winBTo, setWinBTo] = useState(() => toDatetimeLocalValue(initialWindows.shiftRange.b.to));
 
   const [loading, setLoading] = useState(false);
   const [reportLoading, setReportLoading] = useState(false);
@@ -212,20 +233,29 @@ export function ComparePage() {
     [selectedTimeShiftAgent],
   );
 
-  const multiAgentAnchorNow = useCallback(() => {
-    const now = Date.now();
-    const selected = agents.filter((a) => multiAgents.includes(a.id));
-    const allOffline = selected.length > 0 && selected.every(isAgentOffline);
-    const lastSeenTimes = selected
-      .map(agentLastSeenMs)
-      .filter((ms): ms is number => ms != null && ms < now);
-    const maxLastSeen = lastSeenTimes.length > 0 ? Math.max(...lastSeenTimes) : null;
-    return historyAnchorMs(allOffline, maxLastSeen, now);
-  }, [agents, multiAgents]);
+  const multiAgentAnchorNow = useCallback(
+    () => multiAgentHistoryAnchorMs(agents, multiAgents),
+    [agents, multiAgents],
+  );
+
+  const applyTimeShiftRange = useCallback(
+    (range: { a: { from: number; to: number }; b: { from: number; to: number } }) => {
+      setWinAFrom(toDatetimeLocalValue(range.a.from));
+      setWinATo(toDatetimeLocalValue(range.a.to));
+      setWinBFrom(toDatetimeLocalValue(range.b.from));
+      setWinBTo(toDatetimeLocalValue(range.b.to));
+    },
+    [],
+  );
 
   useEffect(() => {
-    if (selectedAgentId && !agentId) setAgentId(selectedAgentId);
-  }, [selectedAgentId, agentId]);
+    if (!selectedAgentId || agentId) return;
+    setAgentId(selectedAgentId);
+    const nextAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
+    if (isAgentOffline(nextAgent)) {
+      applyTimeShiftRange(presetTimeShift(WINDOW_MS["15m"], timeShiftAnchorNow(nextAgent)));
+    }
+  }, [selectedAgentId, agentId, agents, applyTimeShiftRange, timeShiftAnchorNow]);
 
   useEffect(() => {
     setChartX([]);
@@ -279,16 +309,6 @@ export function ComparePage() {
     setLoadedMetric(null);
     setAnalysisRuns([]);
   }, []);
-
-  const applyTimeShiftRange = (range: {
-    a: { from: number; to: number };
-    b: { from: number; to: number };
-  }) => {
-    setWinAFrom(toDatetimeLocalValue(range.a.from));
-    setWinATo(toDatetimeLocalValue(range.a.to));
-    setWinBFrom(toDatetimeLocalValue(range.b.from));
-    setWinBTo(toDatetimeLocalValue(range.b.to));
-  };
 
   const toggleMultiAgent = (id: string) => {
     setMultiAgents((prev) => {

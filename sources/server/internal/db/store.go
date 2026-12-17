@@ -335,9 +335,10 @@ func buildMetricsQuery(o QueryOptions) (string, []any) {
 }
 
 // buildPerSeriesMetricsQuery returns the newest PerSeriesLimit raw samples of
-// every (metric_type, device_id) series in the window. The inner LIMIT stops
-// on the (agent_id, metric_type, device_id, ts) index instead of averaging
-// the whole range.
+// every (metric_type, device_id) series in the window. Splitting non-NULL and
+// NULL device_id into UNION ALL branches keeps both lateral lookups B-tree
+// indexable on (agent_id, metric_type, device_id, ts DESC) so the inner LIMIT
+// stops early instead of scanning the range.
 func buildPerSeriesMetricsQuery(o QueryOptions) (string, []any) {
 	args := []any{o.AgentID, o.From, o.To}
 	seriesFilter, args := appendMetricFilters("", args, o)
@@ -348,23 +349,42 @@ func buildPerSeriesMetricsQuery(o QueryOptions) (string, []any) {
 	if o.Newest {
 		order = "DESC"
 	}
-	q := fmt.Sprintf(`SELECT m.ts, m.agent_id, m.metric_type, m.device_id, m.value
-		FROM (
+	q := fmt.Sprintf(`WITH series AS (
 			SELECT DISTINCT metric_type, device_id
 			FROM metrics
 			WHERE agent_id = $1 AND ts >= $2 AND ts <= $3%s
-		) s
-		CROSS JOIN LATERAL (
-			SELECT ts, agent_id, metric_type, device_id, value
-			FROM metrics
-			WHERE agent_id = $1
-				AND metric_type = s.metric_type
-				AND device_id IS NOT DISTINCT FROM s.device_id
-				AND ts >= $2 AND ts <= $3
-			ORDER BY ts DESC
-			LIMIT $%d
-		) m
-		ORDER BY m.ts %s LIMIT %d`, seriesFilter, perSeriesArg, order, o.Limit)
+		)
+		SELECT ts, agent_id, metric_type, device_id, value
+		FROM (
+			SELECT m.ts, m.agent_id, m.metric_type, m.device_id, m.value
+			FROM series s
+			CROSS JOIN LATERAL (
+				SELECT ts, agent_id, metric_type, device_id, value
+				FROM metrics
+				WHERE agent_id = $1
+					AND metric_type = s.metric_type
+					AND device_id = s.device_id
+					AND ts >= $2 AND ts <= $3
+				ORDER BY ts DESC
+				LIMIT $%d
+			) m
+			WHERE s.device_id IS NOT NULL
+			UNION ALL
+			SELECT m.ts, m.agent_id, m.metric_type, m.device_id, m.value
+			FROM series s
+			CROSS JOIN LATERAL (
+				SELECT ts, agent_id, metric_type, device_id, value
+				FROM metrics
+				WHERE agent_id = $1
+					AND metric_type = s.metric_type
+					AND device_id IS NULL
+					AND ts >= $2 AND ts <= $3
+				ORDER BY ts DESC
+				LIMIT $%d
+			) m
+			WHERE s.device_id IS NULL
+		) combined
+		ORDER BY ts %s LIMIT %d`, seriesFilter, perSeriesArg, perSeriesArg, order, o.Limit)
 	return q, args
 }
 

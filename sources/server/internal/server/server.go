@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	HANDSHAKE_TIMEOUT = 5 * time.Second
-	agentDBTimeout    = 3 * time.Second
+	HANDSHAKE_TIMEOUT       = 5 * time.Second
+	agentDBTimeout          = 3 * time.Second
+	defaultLastSeenInterval = 30 * time.Second
 )
 
 type agentStore interface {
@@ -106,6 +107,9 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 			}
 			cancel()
 		}
+		if s.bus != nil {
+			s.bus.CloseAgent(info.id)
+		}
 	}()
 
 	if s.store != nil {
@@ -123,6 +127,32 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 	if !s.registry.Activate(sess) {
 		return status.Errorf(codes.Internal, "failed to activate session for agent %v", info.id)
 	}
+
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		ticker := time.NewTicker(defaultLastSeenInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case t := <-ticker.C:
+				if s.store != nil {
+					ctx, cancel := context.WithTimeout(hbCtx, agentDBTimeout)
+					if err := s.store.TouchAgentLastSeen(ctx, info.id, t.UTC()); err != nil && hbCtx.Err() == nil {
+						logger.Warn("(Connect) Failed to refresh last_seen for agent %v: %v", info.id, err)
+					}
+					cancel()
+				}
+			}
+		}
+	}()
+	defer func() {
+		hbCancel()
+		<-hbDone
+	}()
 
 	err = sess.Run()
 	if err != nil {

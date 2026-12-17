@@ -76,7 +76,18 @@ export function useMetricStream() {
       ws.onclose = () => {
         if (disposed) return;
         socket = null;
-        scheduleReconnect();
+        void fetchAgents(baseUrl)
+          .then((agents) => {
+            if (disposed) return;
+            agentActions.setAgents(agents);
+            const current = agents.find((a) => a.id === agentId);
+            if (isAgentOnline(current)) {
+              scheduleReconnect();
+            }
+          })
+          .catch(() => {
+            scheduleReconnect();
+          });
       };
     }
 

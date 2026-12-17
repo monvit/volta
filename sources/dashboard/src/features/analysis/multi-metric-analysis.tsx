@@ -44,7 +44,6 @@ import { useSeries } from "@/stores/metrics-store";
 type WindowPreset = "15m" | "1h" | "6h" | "24h" | "custom";
 
 const MAX_SELECTED_SERIES = 8; // 8 * 7 / 2 = 28 pairs (server max is 32)
-const OFFLINE_DISCOVERY_LIMIT = 15_000;
 
 const PRESET_MS = WINDOW_MS;
 
@@ -124,6 +123,11 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
     setCustomTo(toDatetimeLocalValue(to));
   }, [agentId, offline, selectedLastSeenMs, preset]);
 
+  // Only react to customFrom/customTo edits while the custom preset is active
+  // so updating them alongside a preset switch does not trigger a duplicate fetch.
+  const discoveryCustomFrom = preset === "custom" ? customFrom : null;
+  const discoveryCustomTo = preset === "custom" ? customTo : null;
+
   // Discover available historical series from the database when viewing an offline agent.
   useEffect(() => {
     if (!offline || !agentId) {
@@ -135,7 +139,10 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
 
     const range =
       preset === "custom"
-        ? { from: fromDatetimeLocalValue(customFrom), to: fromDatetimeLocalValue(customTo) }
+        ? {
+            from: fromDatetimeLocalValue(discoveryCustomFrom ?? ""),
+            to: fromDatetimeLocalValue(discoveryCustomTo ?? ""),
+          }
         : (() => {
             const to = historyAnchorMs(true, selectedLastSeenMs);
             return { from: to - PRESET_MS[preset], to };
@@ -152,8 +159,7 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
     void fetchAgentMetrics(baseUrl, agentId, {
       from: toRFC3339(range.from),
       to: toRFC3339(range.to),
-      limit: OFFLINE_DISCOVERY_LIMIT,
-      newest: true,
+      perSeriesLimit: 1,
       signal: controller.signal,
     })
       .then((points) => {
@@ -191,7 +197,15 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
       });
 
     return () => controller.abort();
-  }, [offline, agentId, selectedLastSeenMs, baseUrl, preset, customFrom, customTo]);
+  }, [
+    offline,
+    agentId,
+    selectedLastSeenMs,
+    baseUrl,
+    preset,
+    discoveryCustomFrom,
+    discoveryCustomTo,
+  ]);
 
   const seriesOptions: SeriesOption[] = useMemo(
     () => (offline ? offlineSeries : Object.values(seriesMap)),
