@@ -49,7 +49,7 @@ import {
   WINDOW_MS,
   windowRangeMs,
 } from "@/lib/compare-runs";
-import { groupGpuSeries } from "@/lib/gpu-groups";
+import { formatGpuTitle, indexGpuGroups } from "@/lib/gpu-groups";
 import { formatMetricValue, getMetricMeta, isPowerMetric } from "@/lib/metrics";
 import { MetricType } from "@/proto/gen/types/metric_pb";
 import { useAgents, useSelectedAgentId } from "@/stores/agent-store";
@@ -159,34 +159,31 @@ export function ComparePage() {
   const sigmaValid = Number.isFinite(sigma) && sigma > 0;
   const optionsValid = sigmaValid && kValid;
 
-  const gpuLabelByDeviceId = useMemo(() => {
-    const gpuSeries = Object.values(liveSeries).filter((s) => s.category === "gpu");
-    return new Map(
-      groupGpuSeries(gpuSeries).map((g) => [
-        g.deviceId,
-        g.pciAddress ? `${g.label} (${g.pciAddress})` : g.label,
-      ]),
-    );
-  }, [liveSeries]);
+  const gpuByDeviceId = useMemo(() => indexGpuGroups(Object.values(liveSeries)), [liveSeries]);
+
+  const formatDeviceTag = useCallback(
+    (deviceId: string, fallback?: string) => {
+      const gpu = gpuByDeviceId.get(deviceId);
+      return (
+        (gpu && formatGpuTitle(gpu)) ?? formatAnalysisDeviceId(deviceId) ?? fallback ?? deviceId
+      );
+    },
+    [gpuByDeviceId],
+  );
 
   const deviceOptions = useMemo(() => {
     if (agentId !== selectedAgentId) return [];
     const devices = new Map<string, string>();
     for (const s of Object.values(liveSeries)) {
-      if (s.type !== metricType) continue;
-      if (devices.has(s.deviceId)) continue;
-      const friendly =
-        gpuLabelByDeviceId.get(s.deviceId) ??
-        formatAnalysisDeviceId(s.deviceId) ??
-        s.deviceLabel ??
-        s.deviceId;
-      devices.set(s.deviceId, friendly);
+      if (s.type !== metricType || devices.has(s.deviceId)) continue;
+      devices.set(s.deviceId, formatDeviceTag(s.deviceId, s.deviceLabel));
     }
     return [...devices.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([value, label]) => ({ value, label }));
-  }, [agentId, gpuLabelByDeviceId, liveSeries, metricType, selectedAgentId]);
+  }, [agentId, formatDeviceTag, liveSeries, metricType, selectedAgentId]);
 
+  const showDeviceSelect = mode === "time-shift" && deviceOptions.length > 1;
   const activeDeviceId = deviceOptions.some((d) => d.value === selectedDeviceId)
     ? selectedDeviceId
     : (deviceOptions[0]?.value ?? "");
@@ -269,12 +266,6 @@ export function ComparePage() {
       return [...prev, id];
     });
   };
-
-  const formatOverlayDeviceTag = useCallback(
-    (deviceId: string) =>
-      gpuLabelByDeviceId.get(deviceId) ?? formatAnalysisDeviceId(deviceId) ?? deviceId,
-    [gpuLabelByDeviceId],
-  );
 
   const runOverlay = useCallback(
     async (spec: {
@@ -392,32 +383,21 @@ export function ComparePage() {
         }
 
         const hasMultiDevice = groupedByWindow.some((groups) => groups.length > 1);
-        const expanded: {
-          label: string;
-          color: string;
-          slice: { xs: number[]; ys: number[] };
-        }[] = [];
-
-        let colorIdx = 0;
-        groupedByWindow.forEach((groups, winIndex) => {
+        const expanded = groupedByWindow.flatMap((groups, winIndex) => {
           const window = spec.windows[winIndex];
-          for (const group of groups) {
-            const slice =
+          return groups.map((group) => ({
+            label: hasMultiDevice
+              ? `${window.label} · ${formatDeviceTag(group.deviceId)}`
+              : window.label,
+            color: window.color,
+            slice:
               spec.align === "elapsed"
                 ? toRelativeElapsed(group.points, window.from)
                 : {
                     xs: group.points.map((point) => point.tMs / 1000),
                     ys: group.points.map((point) => point.value),
-                  };
-            const label = hasMultiDevice
-              ? `${window.label} · ${formatOverlayDeviceTag(group.deviceId)}`
-              : window.label;
-            const color = hasMultiDevice
-              ? COMPARISON_COLORS[colorIdx % COMPARISON_COLORS.length]
-              : window.color;
-            colorIdx++;
-            expanded.push({ label, color, slice });
-          }
+                  },
+          }));
         });
 
         const aligned = alignOnX(expanded.map((entry) => entry.slice));
@@ -425,7 +405,9 @@ export function ComparePage() {
         setChartSeries(
           aligned.ys.map((values, index) => ({
             label: expanded[index].label,
-            color: expanded[index].color,
+            color: hasMultiDevice
+              ? COMPARISON_COLORS[index % COMPARISON_COLORS.length]
+              : expanded[index].color,
             values,
           })),
         );
@@ -452,7 +434,7 @@ export function ComparePage() {
         setLoading(false);
       }
     },
-    [baseUrl, clearResults, formatOverlayDeviceTag, metricType, sigma],
+    [baseUrl, clearResults, formatDeviceTag, metricType, sigma],
   );
 
   const runTimeShiftCompareAndAnalyze = useCallback(async () => {
@@ -719,7 +701,7 @@ export function ComparePage() {
           <Card className="gap-4 p-4">
             <div
               className={
-                mode === "time-shift" && deviceOptions.length > 1 && showKInput
+                showDeviceSelect && showKInput
                   ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
                   : "grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
               }
@@ -775,7 +757,7 @@ export function ComparePage() {
                 </div>
               )}
 
-              {mode === "time-shift" && deviceOptions.length > 1 && (
+              {showDeviceSelect && (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="compare-device">Device</Label>
                   <Select
