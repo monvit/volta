@@ -9,8 +9,10 @@ message ListAgentsResponse {
 }
 
 message Agent {
-  string                    id           = 1;
-  AgentStatus               status       = 2;
+  string      id       = 1;
+  AgentStatus status   = 2;
+  string      hostname = 3;
+  string      alias    = 4;
 }
 
 enum AgentStatus {

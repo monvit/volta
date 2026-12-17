@@ -1,21 +1,33 @@
+import { useState, type FormEvent, type ReactNode } from "react";
 import {
   ArrowsClockwiseIcon,
   ArrowsLeftRightIcon,
   CaretLeftIcon,
   ChartLineIcon,
+  CheckIcon,
+  PencilSimpleIcon,
   PulseIcon,
   SquaresFourIcon,
+  XIcon,
 } from "@phosphor-icons/react";
-import type { ReactNode } from "react";
+import { fetchAgents, updateAgentAlias, type Agent } from "@/api/client";
 import { ModeToggle } from "@/components/mode-toggle";
 import { StatusDot, type StatusTone } from "@/components/status-dot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { AgentSelector } from "@/features/agents/agent-selector";
 import { useMetricStream } from "@/features/metrics/use-metric-stream";
+import {
+  MAX_ALIAS_LENGTH,
+  agentDisplayName,
+  agentHasFriendlyName,
+  agentTooltip,
+  validateAliasInput,
+} from "@/lib/agents";
 import { cn } from "@/lib/utils";
-import { useSelectedAgentId } from "@/stores/agent-store";
+import { useAgentActions, useSelectedAgent } from "@/stores/agent-store";
 import { useBaseUrl, useConnectionActions } from "@/stores/connection-store";
 import { useStreamStatus, type StreamStatus } from "@/stores/metrics-store";
 import { useSidebarCollapsed, useUiActions, useView, type View } from "@/stores/ui-store";
@@ -46,16 +58,31 @@ function Sidebar() {
   const { setView, toggleSidebar } = useUiActions();
   const baseUrl = useBaseUrl();
   const { disconnect } = useConnectionActions();
+  const { setAgents } = useAgentActions();
   const streamStatus = useStreamStatus();
+  const [refreshing, setRefreshing] = useState(false);
+
+  const refreshAgents = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const list = await fetchAgents(baseUrl);
+      setAgents(list);
+    } catch {
+      // Keep current agent list if refresh fails transiently.
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
     <aside
       className={cn(
-        "flex h-dvh shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground transition-[width]",
+        "flex h-dvh shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar text-sidebar-foreground transition-[width]",
         collapsed ? "w-14" : "w-60",
       )}
     >
-      <div className="flex h-12 items-center gap-2 px-3">
+      <div className="flex h-12 shrink-0 items-center gap-2 px-3">
         <ChartLineIcon weight="bold" className="size-5 text-primary" />
         {!collapsed && (
           <span className="font-heading text-sm font-semibold tracking-tight">VOLTA</span>
@@ -73,7 +100,7 @@ function Sidebar() {
 
       <Separator />
 
-      <nav className="flex flex-col gap-px p-2">
+      <nav className="flex shrink-0 flex-col gap-px p-2">
         <Button
           variant={view === "dashboard" ? "secondary" : "outline"}
           size="sm"
@@ -94,21 +121,35 @@ function Sidebar() {
         </Button>
       </nav>
 
-      {!collapsed && (
+      {!collapsed ? (
         <>
           <Separator />
-          <div className="flex min-h-0 flex-1 flex-col gap-2 p-2">
-            <span className="px-1 text-[10px] font-medium tracking-widest text-muted-foreground uppercase">
-              Agents
-            </span>
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2">
+            <div className="flex shrink-0 items-center justify-between px-1">
+              <span className="text-[10px] font-medium tracking-widest text-muted-foreground uppercase">
+                Agents
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => void refreshAgents()}
+                disabled={refreshing}
+                aria-label="Refresh agent list"
+                title="Refresh agent list"
+              >
+                <ArrowsClockwiseIcon className={cn("size-3", refreshing && "animate-spin")} />
+              </Button>
+            </div>
             <AgentSelector />
           </div>
         </>
+      ) : (
+        <div className="mt-auto" />
       )}
 
-      <div className="mt-auto" />
       <Separator />
-      <div className={cn("flex flex-col gap-2 p-3", collapsed && "items-center")}>
+      <div className={cn("flex shrink-0 flex-col gap-2 p-3", collapsed && "items-center")}>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <StatusDot tone={STREAM_TONE[streamStatus]} pulse={streamStatus === "open"} />
           {!collapsed && <span>{STREAM_LABEL[streamStatus]}</span>}
@@ -132,13 +173,128 @@ function Sidebar() {
   );
 }
 
+function AgentAliasControl({ agent }: { agent: Agent }) {
+  const baseUrl = useBaseUrl();
+  const { upsertAgent } = useAgentActions();
+
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const startEdit = () => {
+    setEditing(true);
+    setDraft(agent.alias || "");
+    setError(null);
+  };
+
+  const cancelEdit = () => {
+    setEditing(false);
+    setDraft("");
+    setError(null);
+  };
+
+  const commitEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (saving) return;
+
+    const checked = validateAliasInput(draft);
+    if (!checked.valid) {
+      setError(checked.error);
+      return;
+    }
+
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await updateAgentAlias(baseUrl, agent.id, checked.value);
+      upsertAgent(updated);
+      setEditing(false);
+      setDraft("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (editing) {
+    return (
+      <form onSubmit={(e) => void commitEdit(e)} className="flex min-w-0 items-center gap-1.5">
+        <Input
+          autoFocus
+          value={draft}
+          maxLength={MAX_ALIAS_LENGTH}
+          disabled={saving}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (error) setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") cancelEdit();
+          }}
+          placeholder={agent.hostname || "Alias (empty resets)"}
+          aria-label="Edit selected agent alias"
+          className="h-7 w-40 px-2 text-xs sm:w-48"
+        />
+        <Button
+          type="submit"
+          size="icon-xs"
+          variant="secondary"
+          disabled={saving}
+          aria-label="Save alias"
+        >
+          <CheckIcon className="size-3.5" />
+        </Button>
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          disabled={saving}
+          onClick={cancelEdit}
+          aria-label="Cancel rename"
+        >
+          <XIcon className="size-3.5" />
+        </Button>
+        {error && <span className="text-xs text-destructive">{error}</span>}
+      </form>
+    );
+  }
+
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      <Badge
+        variant="outline"
+        className={cn(
+          "max-w-44 truncate sm:max-w-none",
+          !agentHasFriendlyName(agent) && "font-mono",
+        )}
+        title={agentTooltip(agent)}
+      >
+        {agentDisplayName(agent)}
+      </Badge>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        className="shrink-0"
+        onClick={startEdit}
+        aria-label="Rename selected agent"
+        title="Rename agent alias"
+      >
+        <PencilSimpleIcon className="size-3.5" />
+      </Button>
+    </div>
+  );
+}
+
 interface DashboardLayoutProps {
   children: ReactNode;
 }
 
 export function DashboardLayout({ children }: DashboardLayoutProps) {
   const view = useView();
-  const selectedAgentId = useSelectedAgentId();
+  const selectedAgent = useSelectedAgent();
   const reconnecting = useStreamStatus() === "reconnecting";
 
   useMetricStream();
@@ -147,24 +303,20 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
     <div className="flex h-dvh overflow-hidden bg-background text-foreground">
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-6">
-          <h1 className="font-heading text-sm font-medium">{VIEW_TITLE[view]}</h1>
-          {selectedAgentId && (
-            <Badge variant="outline" className="font-mono">
-              {selectedAgentId}
-            </Badge>
-          )}
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4 sm:gap-3 sm:px-6">
+          <h1 className="shrink-0 font-heading text-sm font-medium">{VIEW_TITLE[view]}</h1>
+          {selectedAgent && <AgentAliasControl key={selectedAgent.id} agent={selectedAgent} />}
           {reconnecting && (
             <span className="flex items-center gap-1.5 text-xs text-amber-400">
               <ArrowsClockwiseIcon className="size-3.5 animate-spin" />
               Connection lost - retrying…
             </span>
           )}
-          <div className="ml-auto">
+          <div className="ml-auto shrink-0">
             <ModeToggle />
           </div>
         </header>
-        <main className="flex-1 overflow-y-auto p-6">{children}</main>
+        <main className="flex flex-1 flex-col overflow-y-auto p-4 sm:p-6">{children}</main>
       </div>
     </div>
   );

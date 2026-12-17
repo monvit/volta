@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/monvit/volta/server/internal/alias"
 	"github.com/monvit/volta/server/internal/analysis"
 	commandrouter "github.com/monvit/volta/server/internal/commandRouter"
 	dbstore "github.com/monvit/volta/server/internal/db"
@@ -30,6 +32,8 @@ import (
 
 type metricStore interface {
 	Query(context.Context, dbstore.QueryOptions) ([]dbstore.Point, error)
+	UpsertAgent(ctx context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error)
+	SetAgentUserAlias(ctx context.Context, id string, userAlias *string) (dbstore.AgentRecord, error)
 }
 
 type HTTPServer struct {
@@ -79,6 +83,7 @@ func (s *HTTPServer) routes() *chi.Mux {
 
 	mux.Route("/api", func(r chi.Router) {
 		r.Get("/agents", s.HandleListAgents)
+		r.Patch("/agents/{id}", s.HandleUpdateAgent)
 		r.Get("/agents/{id}/metrics", s.HandleAgentMetrics)
 		r.Post("/agents/{id}/analyze", s.HandleAnalyze)
 		r.Post("/agents/{id}/report", s.HandleReport)
@@ -124,7 +129,7 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept")
 
 			if r.Method == http.MethodOptions {
@@ -139,20 +144,112 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
+func toProtoAgent(id, hostname, effectiveAlias string) *pbt.Agent {
+	return &pbt.Agent{
+		Id:       id,
+		Status:   pbt.AgentStatus_AGENT_STATUS_CONNECTED,
+		Hostname: hostname,
+		Alias:    effectiveAlias,
+	}
+}
+
 // GET /api/agents
 func (s *HTTPServer) HandleListAgents(w http.ResponseWriter, r *http.Request) {
-	sessions := s.registry.List()
+	var infos []registry.AgentInfo
+	if s.registry != nil {
+		infos = s.registry.ListInfo()
+	}
 
-	agents := make([]*pbt.Agent, 0, len(sessions))
-	for _, sess := range sessions {
-		agents = append(agents, &pbt.Agent{
-			Id:     sess.ID,
-			Status: pbt.AgentStatus_AGENT_STATUS_CONNECTED, // TODO: track status
-			// ConnectedAt: sess.Info.ConnectedAt,
-		})
+	sort.Slice(infos, func(i, j int) bool {
+		return infos[i].ID < infos[j].ID
+	})
+
+	agents := make([]*pbt.Agent, 0, len(infos))
+	for _, info := range infos {
+		agents = append(agents, toProtoAgent(info.ID, info.Hostname, info.EffectiveAlias()))
 	}
 
 	writeJSON(w, http.StatusOK, &pbt.ListAgentsResponse{Agents: agents})
+}
+
+// PATCH /api/agents/{id}
+func (s *HTTPServer) HandleUpdateAgent(w http.ResponseWriter, r *http.Request) {
+	agentID := chi.URLParam(r, "id")
+	if agentID == "" {
+		http.Error(w, "missing agent id", http.StatusBadRequest)
+		return
+	}
+
+	defer r.Body.Close()
+	var body map[string]json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	rawAlias, ok := body["alias"]
+	if !ok {
+		http.Error(w, "missing alias field", http.StatusBadRequest)
+		return
+	}
+
+	var aliasVal *string
+	if err := json.Unmarshal(rawAlias, &aliasVal); err != nil {
+		http.Error(w, "alias must be a string or null", http.StatusBadRequest)
+		return
+	}
+
+	var userAlias *string
+	if aliasVal != nil {
+		normalized, err := alias.Normalize(*aliasVal)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("invalid alias: at most %d printable ASCII characters", alias.MaxAliasLength), http.StatusBadRequest)
+			return
+		}
+		if normalized != "" {
+			userAlias = &normalized
+		}
+	}
+
+	if s.store != nil {
+		rec, err := s.store.SetAgentUserAlias(r.Context(), agentID, userAlias)
+		if errors.Is(err, dbstore.ErrAgentNotFound) {
+			if s.registry != nil {
+				if info, known := s.registry.GetInfo(agentID); known {
+					if _, upsertErr := s.store.UpsertAgent(r.Context(), agentID, info.Hostname, info.AgentAlias, info.LastSeen); upsertErr == nil {
+						rec, err = s.store.SetAgentUserAlias(r.Context(), agentID, userAlias)
+					}
+				}
+			}
+		}
+		if errors.Is(err, dbstore.ErrAgentNotFound) {
+			http.Error(w, ErrAgentNotFound.Error(), http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			logger.Error("db set agent alias failed: %v", err)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
+		if s.registry != nil {
+			s.registry.SetUserAlias(agentID, userAlias)
+		}
+		writeJSON(w, http.StatusOK, toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias()))
+		return
+	}
+
+	if s.registry == nil {
+		http.Error(w, ErrAgentNotFound.Error(), http.StatusNotFound)
+		return
+	}
+
+	info, found := s.registry.SetUserAlias(agentID, userAlias)
+	if !found {
+		http.Error(w, ErrAgentNotFound.Error(), http.StatusNotFound)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toProtoAgent(info.ID, info.Hostname, info.EffectiveAlias()))
 }
 
 // GET /api/agents/{id}/metrics

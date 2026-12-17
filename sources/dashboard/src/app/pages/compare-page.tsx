@@ -21,7 +21,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { AgentSelect } from "@/features/agents/agent-select";
 import { MultiMetricAnalysis } from "@/features/analysis/multi-metric-analysis";
+import { agentHasFriendlyName, agentTooltip, disambiguatedAgentLabels } from "@/lib/agents";
 import { buildEnergyBaselines, downloadAnalysisReport } from "@/lib/analysis";
 import {
   alignOnX,
@@ -46,6 +48,7 @@ import {
   windowRangeMs,
 } from "@/lib/compare-runs";
 import { formatMetricValue, getMetricMeta, isPowerMetric } from "@/lib/metrics";
+import { cn } from "@/lib/utils";
 import { MetricType } from "@/proto/gen/types/metric_pb";
 import { useAgents, useSelectedAgentId } from "@/stores/agent-store";
 import { useBaseUrl } from "@/stores/connection-store";
@@ -151,6 +154,8 @@ export function ComparePage() {
   const kValid = !showKInput || (Number.isFinite(kValue) && kValue > 1);
   const sigmaValid = Number.isFinite(sigma) && sigma > 0;
   const optionsValid = sigmaValid && kValid;
+
+  const agentLabels = useMemo(() => disambiguatedAgentLabels(agents), [agents]);
 
   useEffect(() => {
     if (selectedAgentId && !agentId) setAgentId(selectedAgentId);
@@ -454,7 +459,7 @@ export function ComparePage() {
         agentId: id,
         from: range.from,
         to: range.to,
-        label: id,
+        label: agentLabels.get(id) ?? id,
         color: COMPARISON_COLORS[index % COMPARISON_COLORS.length],
       })),
       align: "clock",
@@ -469,6 +474,7 @@ export function ComparePage() {
     multiPreset,
     customFrom,
     customTo,
+    agentLabels,
     runOverlay,
   ]);
 
@@ -506,10 +512,11 @@ export function ComparePage() {
               (await runAnalysis(baseUrl, agentId, baselinePayload)).energy_delays,
             )
           : undefined;
+        const agentLabel = agentLabels.get(agentId) ?? agentId;
         const reports = [
-          { label: "Window A (Baseline)", payload: baselinePayload },
+          { label: `${agentLabel} Window A (Baseline)`, payload: baselinePayload },
           {
-            label: "Window B (Comparison)",
+            label: `${agentLabel} Window B (Comparison)`,
             payload: comparisonPayload(
               b.from,
               b.to,
@@ -543,7 +550,7 @@ export function ComparePage() {
         }
         const reports = await Promise.all(
           multiAgents.map(async (id) => ({
-            label: id,
+            label: agentLabels.get(id) ?? id,
             blob: await fetchAnalysisReport(
               baseUrl,
               id,
@@ -579,6 +586,7 @@ export function ComparePage() {
     multiPreset,
     customFrom,
     customTo,
+    agentLabels,
   ]);
 
   const metricLabel = getMetricMeta(metricType).label;
@@ -653,29 +661,13 @@ export function ComparePage() {
               {mode === "time-shift" && (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="compare-agent">Agent</Label>
-                  <Select
+                  <AgentSelect
+                    id="compare-agent"
+                    agents={agents}
                     value={agentId}
-                    items={
-                      agents.length === 0
-                        ? [{ value: "", label: "No agents" }]
-                        : agents.map((agent) => ({ value: agent.id, label: agent.id }))
-                    }
-                    onValueChange={(value) => {
-                      if (value != null) setAgentId(value);
-                    }}
-                  >
-                    <SelectTrigger id="compare-agent" className="font-mono">
-                      <SelectValue placeholder="No agents" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {agents.length === 0 && <SelectItem value="">No agents</SelectItem>}
-                      {agents.map((agent) => (
-                        <SelectItem key={agent.id} value={agent.id} className="font-mono">
-                          {agent.id}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    labels={agentLabels}
+                    onValueChange={setAgentId}
+                  />
                 </div>
               )}
 
@@ -799,6 +791,7 @@ export function ComparePage() {
                   <div className="flex flex-wrap gap-2">
                     {agents.map((a) => {
                       const selected = multiAgents.includes(a.id);
+                      const label = agentLabels.get(a.id) ?? a.id;
                       return (
                         <Button
                           key={a.id}
@@ -806,9 +799,10 @@ export function ComparePage() {
                           size="xs"
                           variant={selected ? "secondary" : "outline"}
                           onClick={() => toggleMultiAgent(a.id)}
-                          className="font-mono"
+                          title={agentTooltip(a)}
+                          className={cn(!agentHasFriendlyName(a) && "font-mono")}
                         >
-                          {a.id}
+                          {label}
                         </Button>
                       );
                     })}

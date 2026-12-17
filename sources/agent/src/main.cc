@@ -54,6 +54,9 @@ int agent_mode(int argc, const char* const* argv) {
     if (cli_options->log_level) {
       agent_config.log_level = *cli_options->log_level;
     }
+    if (cli_options->alias) {
+      agent_config.alias = *cli_options->alias;
+    }
     logger = logging::BuildLogger(agent_config);
 
     if (resolved.source == config::ConfigSource::kBuiltinDefaults) {
