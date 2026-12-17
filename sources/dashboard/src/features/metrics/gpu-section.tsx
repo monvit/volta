@@ -240,7 +240,7 @@ export function GpuSection({ series, onOpen }: GpuSectionProps) {
                     </span>
                   )}
                 </div>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3">
                   {group.items.map(({ gpu, series: s }) => (
                     <MetricCard
                       key={s.key}
@@ -281,7 +281,7 @@ export function GpuSection({ series, onOpen }: GpuSectionProps) {
                 )}
                 <GpuInlineStats gpu={gpu} />
               </div>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(215px,1fr))] gap-3">
                 {gpu.series.map((s) => (
                   <MetricCard
                     key={s.key}
