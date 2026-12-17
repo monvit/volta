@@ -30,6 +30,7 @@ const (
 type agentStore interface {
 	Ingest(agentID string, batch *pbt.MetricBatch)
 	UpsertAgent(ctx context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error)
+	TouchAgentLastSeen(ctx context.Context, id string, seenAt time.Time) error
 }
 
 type GRPCServer struct {
@@ -94,7 +95,19 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 	if !added {
 		return status.Errorf(codes.AlreadyExists, "agent with ID %v already exists", info.id)
 	}
-	defer s.registry.Remove(sess)
+	defer func() {
+		seenAt := time.Now().UTC()
+		if !s.registry.Remove(sess, seenAt) {
+			return
+		}
+		if s.store != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), agentDBTimeout)
+			if err := s.store.TouchAgentLastSeen(ctx, info.id, seenAt); err != nil {
+				logger.Warn("(Connect) Failed to update last_seen for agent %v: %v", info.id, err)
+			}
+			cancel()
+		}
+	}()
 
 	if s.store != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), agentDBTimeout)
@@ -106,7 +119,6 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 			s.registry.SyncPersisted(sess, rec.UserAlias, rec.FirstSeen, aliasVer)
 		}
 	}
-
 	err = sess.Run()
 	if err != nil {
 		logger.Error("(Connect) Session error for agent %v: %v", info.id, err)

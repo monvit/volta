@@ -1,5 +1,6 @@
 import { CheckIcon } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { fetchAgentMetrics, MetricsUnavailableError } from "@/api/client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,11 +9,24 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AgentSelect } from "@/features/agents/agent-select";
 import { AnalysisResults } from "@/features/analysis/analysis-results";
+import {
+  agentLastSeenMs,
+  defaultHistoryRangeForAgent,
+  historyAnchorMs,
+  isAgentOffline,
+} from "@/lib/agents";
 import { formatAnalysisKeyLabel } from "@/lib/analysis";
-import { cn } from "@/lib/utils";
 import { fromDatetimeLocalValue, toDatetimeLocalValue, toRFC3339 } from "@/lib/compare";
 import { WINDOW_MS } from "@/lib/compare-runs";
-import { useAgentActions, useAgents, useSelectedAgentId } from "@/stores/agent-store";
+import { historicalAnalysisSeriesKey, historicalSeriesKey } from "@/lib/metrics";
+import { cn } from "@/lib/utils";
+import type { MetricType } from "@/proto/gen/types/metric_pb";
+import {
+  useAgentActions,
+  useAgents,
+  useSelectedAgent,
+  useSelectedAgentId,
+} from "@/stores/agent-store";
 import {
   useAnalysisActions,
   useAnalysisError,
@@ -25,8 +39,15 @@ import { useSeries } from "@/stores/metrics-store";
 type WindowPreset = "15m" | "1h" | "6h" | "24h" | "custom";
 
 const MAX_SELECTED_SERIES = 8; // 8 * 7 / 2 = 28 pairs (server max is 32)
+const OFFLINE_DISCOVERY_LIMIT = 15_000;
 
 const PRESET_MS = WINDOW_MS;
+
+interface SeriesOption {
+  key: string;
+  analysisKey: string;
+  type: MetricType;
+}
 
 interface SubmittedOptions {
   smaPeriod: number;
@@ -53,21 +74,30 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
   const baseUrl = useBaseUrl();
   const agents = useAgents();
   const agentId = useSelectedAgentId();
+  const selectedAgent = useSelectedAgent();
   const { selectAgent } = useAgentActions();
   const seriesMap = useSeries();
-  const seriesOptions = useMemo(() => Object.values(seriesMap), [seriesMap]);
+  const offline = isAgentOffline(selectedAgent);
+  const selectedLastSeenMs = agentLastSeenMs(selectedAgent);
 
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [preset, setPreset] = useState<WindowPreset>("1h");
-  const [customFrom, setCustomFrom] = useState(() =>
-    toDatetimeLocalValue(Date.now() - PRESET_MS["1h"]),
-  );
-  const [customTo, setCustomTo] = useState(() => toDatetimeLocalValue(Date.now()));
+  const [customFrom, setCustomFrom] = useState(() => {
+    const range = defaultHistoryRangeForAgent(selectedAgent, PRESET_MS["1h"]);
+    return toDatetimeLocalValue(range.from);
+  });
+  const [customTo, setCustomTo] = useState(() => {
+    const range = defaultHistoryRangeForAgent(selectedAgent, PRESET_MS["1h"]);
+    return toDatetimeLocalValue(range.to);
+  });
   const [bucketSeconds, setBucketSeconds] = useState(60);
   const [sigma, setSigma] = useState(3);
   const [smaPeriod, setSmaPeriod] = useState("10");
   const [emaPeriod, setEmaPeriod] = useState("10");
   const [submittedOptions, setSubmittedOptions] = useState<SubmittedOptions | null>(null);
+  const [offlineSeries, setOfflineSeries] = useState<SeriesOption[]>([]);
+  const [offlineLoading, setOfflineLoading] = useState(false);
+  const [offlineNotice, setOfflineNotice] = useState<string | null>(null);
 
   const result = useAnalysisResult();
   const loading = useAnalysisLoading();
@@ -78,6 +108,83 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
     setSubmittedOptions(null);
     return reset;
   }, [agentId, baseUrl, reset]);
+
+  useEffect(() => {
+    if (preset === "custom") return;
+    const to = historyAnchorMs(offline, selectedLastSeenMs);
+    setCustomFrom(toDatetimeLocalValue(to - PRESET_MS[preset]));
+    setCustomTo(toDatetimeLocalValue(to));
+  }, [agentId, offline, selectedLastSeenMs, preset]);
+
+  // Discover available historical series from the database when viewing an offline agent.
+  useEffect(() => {
+    if (!offline || !agentId) {
+      setOfflineSeries([]);
+      setOfflineLoading(false);
+      setOfflineNotice(null);
+      return;
+    }
+
+    const range =
+      preset === "custom"
+        ? { from: fromDatetimeLocalValue(customFrom), to: fromDatetimeLocalValue(customTo) }
+        : (() => {
+            const to = historyAnchorMs(true, selectedLastSeenMs);
+            return { from: to - PRESET_MS[preset], to };
+          })();
+    if (!Number.isFinite(range.from) || !Number.isFinite(range.to) || range.to <= range.from) {
+      setOfflineSeries([]);
+      return;
+    }
+
+    const controller = new AbortController();
+    setOfflineLoading(true);
+    setOfflineNotice(null);
+
+    void fetchAgentMetrics(baseUrl, agentId, {
+      from: toRFC3339(range.from),
+      to: toRFC3339(range.to),
+      limit: OFFLINE_DISCOVERY_LIMIT,
+      newest: true,
+      signal: controller.signal,
+    })
+      .then((points) => {
+        const seen = new Map<string, SeriesOption>();
+        for (const p of points) {
+          const type = p.metric_type as MetricType;
+          const analysisKey = historicalAnalysisSeriesKey(type, p.device_id);
+          if (!seen.has(analysisKey)) {
+            seen.set(analysisKey, {
+              key: historicalSeriesKey(type, p.device_id),
+              analysisKey,
+              type,
+            });
+          }
+        }
+        setOfflineSeries(
+          [...seen.values()].sort((a, b) => a.analysisKey.localeCompare(b.analysisKey)),
+        );
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setOfflineSeries([]);
+        if (err instanceof MetricsUnavailableError) {
+          setOfflineNotice("Historical database is disabled on this server.");
+        } else {
+          setOfflineNotice(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setOfflineLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [offline, agentId, selectedLastSeenMs, baseUrl, preset, customFrom, customTo]);
+
+  const seriesOptions: SeriesOption[] = useMemo(
+    () => (offline ? offlineSeries : Object.values(seriesMap)),
+    [offline, offlineSeries, seriesMap],
+  );
 
   useEffect(() => {
     const available = new Set(seriesOptions.map((item) => item.analysisKey));
@@ -148,11 +255,12 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
   const onRun = async (operation: "analysis" | "report") => {
     if (!agentId || !canRun || loading) return;
 
-    const now = Date.now();
-    const fromMs =
-      preset === "custom" ? fromDatetimeLocalValue(customFrom) : now - PRESET_MS[preset];
-    const toMs = preset === "custom" ? fromDatetimeLocalValue(customTo) : now;
-    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return;
+    const range =
+      preset === "custom"
+        ? { from: fromDatetimeLocalValue(customFrom), to: fromDatetimeLocalValue(customTo) }
+        : defaultHistoryRangeForAgent(selectedAgent, PRESET_MS[preset]);
+    if (!Number.isFinite(range.from) || !Number.isFinite(range.to) || range.to <= range.from)
+      return;
 
     const sma = Number(smaPeriod);
     const ema = Number(emaPeriod);
@@ -164,8 +272,8 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
       baseUrl,
       agentId,
       {
-        from: toRFC3339(fromMs),
-        to: toRFC3339(toMs),
+        from: toRFC3339(range.from),
+        to: toRFC3339(range.to),
         metric_types: metricTypes,
         bucket_seconds: bucketSeconds,
         sigma,
@@ -256,7 +364,11 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
           </div>
           {seriesOptions.length === 0 ? (
             <p className="text-xs text-muted-foreground">
-              Waiting for live metric series from the selected agent…
+              {offline
+                ? offlineLoading
+                  ? "Loading recorded metric series from history…"
+                  : (offlineNotice ?? "No recorded metric series found in this window.")
+                : "Waiting for live metric series from the selected agent…"}
             </p>
           ) : (
             <div className="flex flex-wrap gap-1.5">
@@ -297,9 +409,9 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
                 onClick={() => {
                   setPreset(p);
                   if (p !== "custom") {
-                    const now = Date.now();
-                    setCustomFrom(toDatetimeLocalValue(now - PRESET_MS[p]));
-                    setCustomTo(toDatetimeLocalValue(now));
+                    const range = defaultHistoryRangeForAgent(selectedAgent, PRESET_MS[p]);
+                    setCustomFrom(toDatetimeLocalValue(range.from));
+                    setCustomTo(toDatetimeLocalValue(range.to));
                   }
                 }}
               >

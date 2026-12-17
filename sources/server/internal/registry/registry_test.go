@@ -10,7 +10,8 @@ import (
 func TestAgentRegistryLifecycleAndAliasPrecedence(t *testing.T) {
 	var r AgentRegistry
 	t1 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
-	t3 := t1.Add(10 * time.Minute)
+	t2 := t1.Add(5 * time.Minute)
+	t3 := t2.Add(5 * time.Minute)
 
 	sess := &session.AgentSession{ID: "agent-1"}
 	r.Add(sess, "host-a", "agent-name", t1)
@@ -30,24 +31,19 @@ func TestAgentRegistryLifecycleAndAliasPrecedence(t *testing.T) {
 		t.Fatalf("expected user override, got %+v ok=%v", info, ok)
 	}
 
-	// Clearing user override reverts to the agent-reported alias.
-	info, ok = r.SetUserAlias("agent-1", nil)
-	if !ok || info.EffectiveAlias() != "agent-name" {
-		t.Fatalf("expected revert to agent alias, got %+v ok=%v", info, ok)
-	}
-
-	// Disconnect removes the agent from the active registry.
-	if !r.Remove(sess) {
+	// Disconnect retains known agent as offline with updated last_seen.
+	if !r.Remove(sess, t2) {
 		t.Fatalf("expected active session removal to succeed")
 	}
 	if r.Get("agent-1") != nil {
 		t.Fatalf("expected nil active session after remove")
 	}
-	if _, ok := r.GetInfo("agent-1"); ok {
-		t.Fatalf("expected agent removed from registry after disconnect")
+	info, ok = r.GetInfo("agent-1")
+	if !ok || info.Connected || !info.LastSeen.Equal(t2) || info.EffectiveAlias() != "custom-name" {
+		t.Fatalf("unexpected info after disconnect: %+v ok=%v", info, ok)
 	}
 
-	// Reconnecting with a new agent alias and synced persisted override preserves override precedence.
+	// Reconnecting with a new agent alias does not clobber user override.
 	ver := r.Add(sess, "host-b", "new-agent-name", t3)
 	if !r.SyncPersisted(sess, &custom, t1, ver) {
 		t.Fatalf("expected SyncPersisted to apply when version matches")
@@ -55,6 +51,12 @@ func TestAgentRegistryLifecycleAndAliasPrecedence(t *testing.T) {
 	info, _ = r.GetInfo("agent-1")
 	if !info.Connected || info.Hostname != "host-b" || info.EffectiveAlias() != "custom-name" {
 		t.Fatalf("expected user override preserved on reconnect: %+v", info)
+	}
+
+	// Clearing user override reverts to the latest agent-reported alias.
+	info, ok = r.SetUserAlias("agent-1", nil)
+	if !ok || info.EffectiveAlias() != "new-agent-name" {
+		t.Fatalf("expected revert to agent alias, got %+v ok=%v", info, ok)
 	}
 }
 
@@ -80,14 +82,14 @@ func TestAgentRegistryStaleSessionCannotClobberLiveSession(t *testing.T) {
 	if r.SyncPersisted(stale, &staleAlias, t1, staleVer) {
 		t.Fatalf("expected SyncPersisted for stale session to be ignored")
 	}
-	if r.Remove(stale) {
+	if r.Remove(stale, t1) {
 		t.Fatalf("expected Remove for stale session to return false")
 	}
 	if got := r.Get("agent-1"); got != live {
 		t.Fatalf("expected live session to remain active, got %v", got)
 	}
 	info, ok := r.GetInfo("agent-1")
-	if !ok || info.EffectiveAlias() != "new" {
+	if !ok || !info.Connected || !info.LastSeen.Equal(t2) || info.EffectiveAlias() != "new" {
 		t.Fatalf("expected live session metadata intact, got %+v ok=%v", info, ok)
 	}
 }

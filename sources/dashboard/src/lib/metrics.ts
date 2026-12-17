@@ -217,6 +217,40 @@ export function analysisDeviceId(device?: DeviceID) {
 
 /** Series key used by the Analysis API: METRIC_TYPE_NAME@device_id. */
 export function analysisSeriesKey(type: MetricType, device?: DeviceID) {
+  return historicalAnalysisSeriesKey(type, analysisDeviceId(device));
+}
+
+/** Formats a TimescaleDB `device_id` string (e.g. `cpu:s0-c2`, `gpu:0000:01:00.0`) into a UI label. */
+export function formatDbDeviceId(deviceId?: string | null): string | undefined {
+  if (!deviceId || deviceId === "system") return undefined;
+  if (deviceId.startsWith("gpu:")) {
+    return `GPU ${deviceId.slice(4)}`;
+  }
+  const cpuCore = /^cpu:s(\d+)-c(\d+)$/.exec(deviceId);
+  if (cpuCore) {
+    return `CPU ${cpuCore[1]}:${cpuCore[2]}`;
+  }
+  const cpuSocket = /^cpu:s(\d+)$/.exec(deviceId);
+  if (cpuSocket) {
+    return `CPU ${cpuSocket[1]}:0`;
+  }
+  const net = /^net:ifindex(\d+)$/.exec(deviceId);
+  if (net) {
+    return `if${net[1]}`;
+  }
+  const disk = /^disk:(\d+):(\d+)$/.exec(deviceId);
+  if (disk) {
+    return `disk ${disk[1]}:${disk[2]}`;
+  }
+  return deviceId;
+}
+
+export function historicalSeriesKey(type: MetricType, dbDeviceId?: string | null) {
+  return `${type}::${formatDbDeviceId(dbDeviceId) ?? ""}`;
+}
+
+export function historicalAnalysisSeriesKey(type: MetricType, dbDeviceId?: string | null) {
   const name = MetricType[type] ? `METRIC_TYPE_${MetricType[type]}` : "METRIC_TYPE_UNSPECIFIED";
-  return `${name}@${analysisDeviceId(device)}`;
+  const normalizedDevice = dbDeviceId && dbDeviceId !== "" ? dbDeviceId : "system";
+  return `${name}@${normalizedDevice}`;
 }

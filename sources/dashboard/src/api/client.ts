@@ -21,7 +21,7 @@ export function wsUrl(baseUrl: string, agentId: string) {
   return url.toString();
 }
 
-/** List connected agents. */
+/** List known agents (connected and previously seen offline agents). */
 export async function fetchAgents(baseUrl: string, signal?: AbortSignal) {
   const url = apiUrl(baseUrl, "/api/agents");
   const res = await fetch(url, {
@@ -136,23 +136,30 @@ export class MetricsUnavailableError extends Error {
 export interface FetchAgentMetricsOptions {
   from: string;
   to: string;
-  metricType: number;
+  metricType?: number;
   limit?: number;
+  newest?: boolean;
+  /** Newest raw samples to keep for each (metric, device) series. */
+  perSeriesLimit?: number;
   signal?: AbortSignal;
 }
 
-/** Historical metric samples for one agent and metric type. */
+/** Historical metric samples for one agent (all metrics or a single metric type). */
 export async function fetchAgentMetrics(
   baseUrl: string,
   agentId: string,
-  { from, to, metricType, limit, signal }: FetchAgentMetricsOptions,
+  { from, to, metricType, limit, newest, perSeriesLimit, signal }: FetchAgentMetricsOptions,
 ): Promise<AgentMetricPoint[]> {
   const params = new URLSearchParams({
     from,
     to,
-    metric_type: String(metricType),
   });
+  if (metricType != null) params.set("metric_type", String(metricType));
   if (limit != null) params.set("limit", String(limit));
+  if (newest) params.set("newest", "true");
+  if (perSeriesLimit != null && perSeriesLimit > 0) {
+    params.set("per_series_limit", String(Math.round(perSeriesLimit)));
+  }
 
   const url = apiUrl(
     baseUrl,

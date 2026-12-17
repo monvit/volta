@@ -1,6 +1,7 @@
 package db
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -122,4 +123,27 @@ func TestDeviceIDString(t *testing.T) {
 
 func strptr(s string) *string {
 	return &s
+}
+
+func TestBuildMetricsQueryPerSeries(t *testing.T) {
+	mt := int16(103)
+	q, args := buildMetricsQuery(QueryOptions{
+		AgentID:        "agent-1",
+		MetricType:     &mt,
+		From:           time.Unix(100, 0),
+		To:             time.Unix(3700, 0),
+		Limit:          100000,
+		Newest:         true,
+		PerSeriesLimit: 60,
+	})
+
+	if len(args) != 5 || args[3] != mt || args[4] != 60 {
+		t.Fatalf("expected metric type at $4 and limit 60 at $5, got %v", args)
+	}
+	if !strings.Contains(q, "AND metric_type = $4") || !strings.Contains(q, "LIMIT $5") {
+		t.Errorf("placeholder order drifted:\n%s", q)
+	}
+	if !strings.Contains(q, "device_id IS NOT DISTINCT FROM s.device_id") {
+		t.Errorf("per-series query must match a NULL device id:\n%s", q)
+	}
 }

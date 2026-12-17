@@ -24,6 +24,7 @@ import {
   agentDisplayName,
   agentHasFriendlyName,
   agentTooltip,
+  isAgentOffline,
   validateAliasInput,
 } from "@/lib/agents";
 import { cn } from "@/lib/utils";
@@ -59,8 +60,13 @@ function Sidebar() {
   const baseUrl = useBaseUrl();
   const { disconnect } = useConnectionActions();
   const { setAgents } = useAgentActions();
+  const selectedAgent = useSelectedAgent();
   const streamStatus = useStreamStatus();
   const [refreshing, setRefreshing] = useState(false);
+
+  const selectedOffline = isAgentOffline(selectedAgent);
+  const statusTone: StatusTone = selectedOffline ? "offline" : STREAM_TONE[streamStatus];
+  const statusLabel = selectedOffline ? "Offline" : STREAM_LABEL[streamStatus];
 
   const refreshAgents = async () => {
     if (refreshing) return;
@@ -151,8 +157,8 @@ function Sidebar() {
       <Separator />
       <div className={cn("flex shrink-0 flex-col gap-2 p-3", collapsed && "items-center")}>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <StatusDot tone={STREAM_TONE[streamStatus]} pulse={streamStatus === "open"} />
-          {!collapsed && <span>{STREAM_LABEL[streamStatus]}</span>}
+          <StatusDot tone={statusTone} pulse={!selectedOffline && streamStatus === "open"} />
+          {!collapsed && <span>{statusLabel}</span>}
         </div>
         {!collapsed && (
           <>
@@ -176,6 +182,7 @@ function Sidebar() {
 function AgentAliasControl({ agent }: { agent: Agent }) {
   const baseUrl = useBaseUrl();
   const { upsertAgent } = useAgentActions();
+  const offline = isAgentOffline(agent);
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -273,6 +280,11 @@ function AgentAliasControl({ agent }: { agent: Agent }) {
       >
         {agentDisplayName(agent)}
       </Badge>
+      {offline && (
+        <Badge variant="secondary" className="shrink-0 text-[10px] text-muted-foreground">
+          Offline
+        </Badge>
+      )}
       <Button
         type="button"
         variant="ghost"
@@ -299,14 +311,17 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
 
   useMetricStream();
 
+  const selectedOffline = isAgentOffline(selectedAgent);
+  const pageTitle = view === "dashboard" && selectedOffline ? "Agent History" : VIEW_TITLE[view];
+
   return (
     <div className="flex h-dvh overflow-hidden bg-background text-foreground">
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4 sm:gap-3 sm:px-6">
-          <h1 className="shrink-0 font-heading text-sm font-medium">{VIEW_TITLE[view]}</h1>
+          <h1 className="shrink-0 font-heading text-sm font-medium">{pageTitle}</h1>
           {selectedAgent && <AgentAliasControl key={selectedAgent.id} agent={selectedAgent} />}
-          {reconnecting && (
+          {reconnecting && !selectedOffline && (
             <span className="flex items-center gap-1.5 text-xs text-amber-400">
               <ArrowsClockwiseIcon className="size-3.5 animate-spin" />
               Connection lost - retrying…

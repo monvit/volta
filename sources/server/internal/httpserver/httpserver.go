@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/monvit/volta/server/internal/alias"
 	"github.com/monvit/volta/server/internal/analysis"
@@ -32,6 +33,7 @@ import (
 
 type metricStore interface {
 	Query(context.Context, dbstore.QueryOptions) ([]dbstore.Point, error)
+	ListAgents(context.Context) ([]dbstore.AgentRecord, error)
 	UpsertAgent(ctx context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error)
 	SetAgentUserAlias(ctx context.Context, id string, userAlias *string) (dbstore.AgentRecord, error)
 }
@@ -144,29 +146,93 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
-func toProtoAgent(id, hostname, effectiveAlias string) *pbt.Agent {
+func timestampOrNil(t time.Time) *timestamppb.Timestamp {
+	if t.IsZero() {
+		return nil
+	}
+	return timestamppb.New(t.UTC())
+}
+
+func toProtoAgent(id, hostname, effectiveAlias string, online bool, lastSeen time.Time) *pbt.Agent {
+	status := pbt.AgentStatus_AGENT_STATUS_DISCONNECTED
+	if online {
+		status = pbt.AgentStatus_AGENT_STATUS_CONNECTED
+	}
 	return &pbt.Agent{
 		Id:       id,
-		Status:   pbt.AgentStatus_AGENT_STATUS_CONNECTED,
+		Status:   status,
 		Hostname: hostname,
 		Alias:    effectiveAlias,
+		LastSeen: timestampOrNil(lastSeen),
 	}
 }
 
 // GET /api/agents
 func (s *HTTPServer) HandleListAgents(w http.ResponseWriter, r *http.Request) {
-	var infos []registry.AgentInfo
-	if s.registry != nil {
-		infos = s.registry.ListInfo()
+	type entry struct {
+		agent    *pbt.Agent
+		online   bool
+		lastSeen time.Time
 	}
 
-	sort.Slice(infos, func(i, j int) bool {
-		return infos[i].ID < infos[j].ID
+	byID := make(map[string]*entry)
+
+	if s.store != nil {
+		records, err := s.store.ListAgents(r.Context())
+		if err != nil {
+			logger.Error("db list agents failed: %v", err)
+		} else {
+			for _, rec := range records {
+				byID[rec.ID] = &entry{
+					agent:    toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias(), false, rec.LastSeen),
+					lastSeen: rec.LastSeen,
+				}
+			}
+		}
+	}
+
+	if s.registry != nil {
+		for _, info := range s.registry.ListInfo() {
+			if existing, ok := byID[info.ID]; ok {
+				if info.Connected {
+					existing.online = true
+					existing.agent.Status = pbt.AgentStatus_AGENT_STATUS_CONNECTED
+				}
+				if info.Hostname != "" {
+					existing.agent.Hostname = info.Hostname
+				}
+				if info.LastSeen.After(existing.lastSeen) {
+					existing.lastSeen = info.LastSeen
+					existing.agent.LastSeen = timestampOrNil(info.LastSeen)
+				}
+				continue
+			}
+
+			byID[info.ID] = &entry{
+				agent:    toProtoAgent(info.ID, info.Hostname, info.EffectiveAlias(), info.Connected, info.LastSeen),
+				online:   info.Connected,
+				lastSeen: info.LastSeen,
+			}
+		}
+	}
+
+	entries := make([]*entry, 0, len(byID))
+	for _, e := range byID {
+		entries = append(entries, e)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].online != entries[j].online {
+			return entries[i].online
+		}
+		if !entries[i].lastSeen.Equal(entries[j].lastSeen) {
+			return entries[i].lastSeen.After(entries[j].lastSeen)
+		}
+		return entries[i].agent.Id < entries[j].agent.Id
 	})
 
-	agents := make([]*pbt.Agent, 0, len(infos))
-	for _, info := range infos {
-		agents = append(agents, toProtoAgent(info.ID, info.Hostname, info.EffectiveAlias()))
+	agents := make([]*pbt.Agent, len(entries))
+	for i, e := range entries {
+		agents[i] = e.agent
 	}
 
 	writeJSON(w, http.StatusOK, &pbt.ListAgentsResponse{Agents: agents})
@@ -211,6 +277,8 @@ func (s *HTTPServer) HandleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	online := s.registry != nil && s.registry.Get(agentID) != nil
+
 	if s.store != nil {
 		rec, err := s.store.SetAgentUserAlias(r.Context(), agentID, userAlias)
 		if errors.Is(err, dbstore.ErrAgentNotFound) {
@@ -234,7 +302,7 @@ func (s *HTTPServer) HandleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		if s.registry != nil {
 			s.registry.SetUserAlias(agentID, userAlias)
 		}
-		writeJSON(w, http.StatusOK, toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias()))
+		writeJSON(w, http.StatusOK, toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias(), online, rec.LastSeen))
 		return
 	}
 
@@ -249,7 +317,7 @@ func (s *HTTPServer) HandleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toProtoAgent(info.ID, info.Hostname, info.EffectiveAlias()))
+	writeJSON(w, http.StatusOK, toProtoAgent(info.ID, info.Hostname, info.EffectiveAlias(), info.Connected, info.LastSeen))
 }
 
 // GET /api/agents/{id}/metrics
@@ -278,7 +346,22 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 		metricType = &mt
 	}
 
+	perSeriesLimit := 0
+	if raw := r.URL.Query().Get("per_series_limit"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 || v > 500 {
+			http.Error(w, "invalid per_series_limit", http.StatusBadRequest)
+			return
+		}
+		perSeriesLimit = v
+	}
+
 	limit := 1000
+	if perSeriesLimit > 0 {
+		// The per-series clause is the real cap. Leave the outer LIMIT at the
+		// store maximum so one chatty series cannot push the others out.
+		limit = 0
+	}
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil || v <= 0 {
@@ -288,12 +371,24 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 		limit = v
 	}
 
+	newest := false
+	if raw := r.URL.Query().Get("newest"); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			http.Error(w, "invalid newest", http.StatusBadRequest)
+			return
+		}
+		newest = v
+	}
+
 	points, err := s.store.Query(r.Context(), dbstore.QueryOptions{
-		AgentID:    agentID,
-		MetricType: metricType,
-		From:       from,
-		To:         to,
-		Limit:      limit,
+		AgentID:        agentID,
+		MetricType:     metricType,
+		From:           from,
+		To:             to,
+		Limit:          limit,
+		Newest:         newest,
+		PerSeriesLimit: perSeriesLimit,
 	})
 	if err != nil {
 		logger.Error("db query failed: %v", err)

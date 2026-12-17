@@ -8,6 +8,7 @@ import {
 } from "@/api/client";
 import { AnalysisResultsPanel, type AnalysisRun } from "@/components/charts/analysis-results-panel";
 import { ComparisonChart } from "@/components/charts/comparison-chart";
+import { StatusDot } from "@/components/status-dot";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,7 +24,15 @@ import {
 } from "@/components/ui/select";
 import { AgentSelect } from "@/features/agents/agent-select";
 import { MultiMetricAnalysis } from "@/features/analysis/multi-metric-analysis";
-import { agentHasFriendlyName, agentTooltip, disambiguatedAgentLabels } from "@/lib/agents";
+import {
+  agentHasFriendlyName,
+  agentLastSeenMs,
+  agentTooltip,
+  disambiguatedAgentLabels,
+  historyAnchorMs,
+  isAgentOffline,
+  isAgentOnline,
+} from "@/lib/agents";
 import { buildEnergyBaselines, downloadAnalysisReport } from "@/lib/analysis";
 import {
   alignOnX,
@@ -156,6 +165,27 @@ export function ComparePage() {
   const optionsValid = sigmaValid && kValid;
 
   const agentLabels = useMemo(() => disambiguatedAgentLabels(agents), [agents]);
+  const selectedTimeShiftAgent = useMemo(
+    () => agents.find((a) => a.id === agentId) ?? null,
+    [agents, agentId],
+  );
+
+  const timeShiftAnchorNow = useCallback(
+    (target = selectedTimeShiftAgent) =>
+      historyAnchorMs(isAgentOffline(target), agentLastSeenMs(target)),
+    [selectedTimeShiftAgent],
+  );
+
+  const multiAgentAnchorNow = useCallback(() => {
+    const now = Date.now();
+    const selected = agents.filter((a) => multiAgents.includes(a.id));
+    const allOffline = selected.length > 0 && selected.every(isAgentOffline);
+    const lastSeenTimes = selected
+      .map(agentLastSeenMs)
+      .filter((ms): ms is number => ms != null && ms < now);
+    const maxLastSeen = lastSeenTimes.length > 0 ? Math.max(...lastSeenTimes) : null;
+    return historyAnchorMs(allOffline, maxLastSeen, now);
+  }, [agents, multiAgents]);
 
   useEffect(() => {
     if (selectedAgentId && !agentId) setAgentId(selectedAgentId);
@@ -447,7 +477,7 @@ export function ComparePage() {
     const range = multiWindowFromPreset(
       multiPreset,
       finiteRange(fromDatetimeLocalValue(customFrom), fromDatetimeLocalValue(customTo)),
-      Date.now(),
+      multiAgentAnchorNow(),
     );
     if (!range) {
       setError("Invalid custom time window.");
@@ -474,6 +504,7 @@ export function ComparePage() {
     multiPreset,
     customFrom,
     customTo,
+    multiAgentAnchorNow,
     agentLabels,
     runOverlay,
   ]);
@@ -542,7 +573,7 @@ export function ComparePage() {
         const range = multiWindowFromPreset(
           multiPreset,
           finiteRange(fromDatetimeLocalValue(customFrom), fromDatetimeLocalValue(customTo)),
-          Date.now(),
+          multiAgentAnchorNow(),
         );
         if (!range) {
           setAnalysisError("Invalid custom time window.");
@@ -587,6 +618,7 @@ export function ComparePage() {
     customFrom,
     customTo,
     agentLabels,
+    multiAgentAnchorNow,
   ]);
 
   const metricLabel = getMetricMeta(metricType).label;
@@ -666,7 +698,15 @@ export function ComparePage() {
                     agents={agents}
                     value={agentId}
                     labels={agentLabels}
-                    onValueChange={setAgentId}
+                    onValueChange={(value) => {
+                      setAgentId(value);
+                      const nextAgent = agents.find((a) => a.id === value) ?? null;
+                      if (isAgentOffline(nextAgent)) {
+                        applyTimeShiftRange(
+                          presetTimeShift(WINDOW_MS["15m"], timeShiftAnchorNow(nextAgent)),
+                        );
+                      }
+                    }}
                   />
                 </div>
               )}
@@ -714,7 +754,7 @@ export function ComparePage() {
                     size="xs"
                     variant="outline"
                     onClick={() =>
-                      applyTimeShiftRange(presetTimeShift(WINDOW_MS["15m"], Date.now()))
+                      applyTimeShiftRange(presetTimeShift(WINDOW_MS["15m"], timeShiftAnchorNow()))
                     }
                   >
                     Last 15m vs Previous 15m
@@ -723,7 +763,7 @@ export function ComparePage() {
                     size="xs"
                     variant="outline"
                     onClick={() =>
-                      applyTimeShiftRange(presetTimeShift(WINDOW_MS["1h"], Date.now()))
+                      applyTimeShiftRange(presetTimeShift(WINDOW_MS["1h"], timeShiftAnchorNow()))
                     }
                   >
                     Last 1h vs Previous 1h
@@ -731,7 +771,9 @@ export function ComparePage() {
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={() => applyTimeShiftRange(presetTodayVsYesterday(Date.now()))}
+                    onClick={() =>
+                      applyTimeShiftRange(presetTodayVsYesterday(timeShiftAnchorNow()))
+                    }
                   >
                     Today vs Yesterday
                   </Button>
@@ -802,6 +844,7 @@ export function ComparePage() {
                           title={agentTooltip(a)}
                           className={cn(!agentHasFriendlyName(a) && "font-mono")}
                         >
+                          <StatusDot tone={isAgentOnline(a) ? "online" : "offline"} />
                           {label}
                         </Button>
                       );
@@ -818,7 +861,7 @@ export function ComparePage() {
                       onClick={() => {
                         setMultiPreset(p);
                         if (p !== "custom") {
-                          const range = windowRangeMs(WINDOW_MS[p], Date.now());
+                          const range = windowRangeMs(WINDOW_MS[p], multiAgentAnchorNow());
                           setCustomFrom(toDatetimeLocalValue(range.from));
                           setCustomTo(toDatetimeLocalValue(range.to));
                         }
