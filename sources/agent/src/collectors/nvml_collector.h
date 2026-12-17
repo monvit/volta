@@ -13,10 +13,13 @@ namespace collectors {
 class NvmlCollector final : public RegisteredCollector<NvmlCollector> {
  public:
   NvmlCollector();
+  explicit NvmlCollector(const platform::NvmlApi* injected_nvml);
   ~NvmlCollector() override;
 
-  NvmlCollector(NvmlCollector&&) = default;
-  NvmlCollector& operator=(NvmlCollector&&) = default;
+  NvmlCollector(const NvmlCollector&) = delete;
+  NvmlCollector& operator=(const NvmlCollector&) = delete;
+  NvmlCollector(NvmlCollector&&) = delete;
+  NvmlCollector& operator=(NvmlCollector&&) = delete;
 
   bool Start(const std::vector<MetricType>& metrics) override;
   void Collect(std::vector<Metric>& metrics) override;
@@ -24,11 +27,20 @@ class NvmlCollector final : public RegisteredCollector<NvmlCollector> {
   std::string_view GetName() override { return "NVML Collector"; }
 
  private:
-  std::vector<MetricType> requested_metrics_;
-  std::optional<GpuID> gpu_id_;
+  struct GpuDevice {
+    nvmlDevice_t handle = nullptr;
+    GpuID id;
+    unsigned int index = 0;
+  };
 
+  void Shutdown();
+
+  std::vector<MetricType> requested_metrics_;
+  std::vector<GpuDevice> devices_;
+
+  const platform::NvmlApi* injected_nvml_ = nullptr;
   const platform::NvmlApi* nvml_ = nullptr;
-  nvmlDevice_t device_handle_ = nullptr;
+  bool owns_nvml_ = false;
   bool initialized_ = false;
 };
 
