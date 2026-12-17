@@ -1,7 +1,16 @@
 import { MetricType } from "@/proto/gen/types/metric_pb";
 
-/** Distinct stroke colors for 2–4 overlaid comparison series. */
-export const COMPARISON_COLORS = ["#60a5fa", "#f472b6", "#34d399", "#fbbf24"] as const;
+/** Distinct stroke colors for overlaid comparison series (multi-agent / multi-GPU). */
+export const COMPARISON_COLORS = [
+  "#60a5fa", // blue-400
+  "#f472b6", // pink-400
+  "#34d399", // emerald-400
+  "#fbbf24", // amber-400
+  "#a78bfa", // violet-400
+  "#38bdf8", // sky-400
+  "#fb7185", // rose-400
+  "#2dd4bf", // teal-400
+] as const;
 
 export interface RawPoint {
   tMs: number;

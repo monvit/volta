@@ -5,6 +5,7 @@ import {
   attachDeltaAgainstBaseline,
   comparisonPayload,
   finiteRange,
+  groupMetricPointsByDevice,
   multiWindowFromPreset,
   presetTimeShift,
   presetTodayVsYesterday,
@@ -105,4 +106,29 @@ test("a comparison without an energy baseline does not carry eds_k", () => {
   const unscored = comparisonPayload(from, NOW, 7, 3, "comparison", 2, {});
   assert.equal(unscored.eds_k, undefined);
   assert.equal(unscored.energy_baselines, undefined);
+
+  const scoped = comparisonPayload(from, NOW, 200, 3, "baseline", 2, undefined, "gpu:0000:02:00.0");
+  assert.equal(scoped.device_id, "gpu:0000:02:00.0");
+});
+
+test("groupMetricPointsByDevice separates multi-GPU samples cleanly in PCI and time order", () => {
+  const grouped = groupMetricPointsByDevice([
+    { ts: "2026-06-15T12:00:02Z", device_id: "gpu:0000:02:00.0", value: 210 },
+    { ts: "2026-06-15T12:00:01Z", device_id: "gpu:0000:01:00.0", value: 150 },
+    { ts: "2026-06-15T12:00:01Z", device_id: "gpu:0000:02:00.0", value: 205 },
+    { ts: "2026-06-15T12:00:02Z", device_id: "gpu:0000:01:00.0", value: 160 },
+    { ts: "invalid", device_id: "gpu:0000:01:00.0", value: 999 },
+  ]);
+
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].deviceId, "gpu:0000:01:00.0");
+  assert.deepEqual(
+    grouped[0].points.map((p) => p.value),
+    [150, 160],
+  );
+  assert.equal(grouped[1].deviceId, "gpu:0000:02:00.0");
+  assert.deepEqual(
+    grouped[1].points.map((p) => p.value),
+    [205, 210],
+  );
 });

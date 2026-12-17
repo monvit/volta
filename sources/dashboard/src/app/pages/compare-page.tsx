@@ -22,13 +22,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { MultiMetricAnalysis } from "@/features/analysis/multi-metric-analysis";
-import { buildEnergyBaselines, downloadAnalysisReport } from "@/lib/analysis";
+import {
+  buildEnergyBaselines,
+  downloadAnalysisReport,
+  formatAnalysisDeviceId,
+} from "@/lib/analysis";
 import {
   alignOnX,
   COMMON_COMPARE_METRICS,
   COMPARISON_COLORS,
   fromDatetimeLocalValue,
-  parseMetricPoints,
   toDatetimeLocalValue,
   toRelativeElapsed,
   toRFC3339,
@@ -39,12 +42,14 @@ import {
   buildComparePayload,
   comparisonPayload,
   finiteRange,
+  groupMetricPointsByDevice,
   multiWindowFromPreset,
   presetTimeShift,
   presetTodayVsYesterday,
   WINDOW_MS,
   windowRangeMs,
 } from "@/lib/compare-runs";
+import { groupGpuSeries } from "@/lib/gpu-groups";
 import { formatMetricValue, getMetricMeta, isPowerMetric } from "@/lib/metrics";
 import { MetricType } from "@/proto/gen/types/metric_pb";
 import { useAgents, useSelectedAgentId } from "@/stores/agent-store";
@@ -62,6 +67,7 @@ interface OverlayWindow {
   to: number;
   label: string;
   color: string;
+  deviceId?: string;
 }
 
 function DateRangeFields({
@@ -110,6 +116,7 @@ export function ComparePage() {
 
   const [metricType, setMetricType] = useState<MetricType>(MetricType.CPU_POWER_PACKAGE);
   const [agentId, setAgentId] = useState<string>(selectedAgentId ?? "");
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>("all");
   const [multiAgents, setMultiAgents] = useState<string[]>(() =>
     agents.slice(0, 2).map((a) => a.id),
   );
@@ -151,6 +158,48 @@ export function ComparePage() {
   const kValid = !showKInput || (Number.isFinite(kValue) && kValue > 1);
   const sigmaValid = Number.isFinite(sigma) && sigma > 0;
   const optionsValid = sigmaValid && kValid;
+
+  const gpuLabelByDeviceId = useMemo(() => {
+    const gpuSeries = Object.values(liveSeries).filter((s) => s.category === "gpu");
+    return new Map(
+      groupGpuSeries(gpuSeries).map((g) => [
+        g.deviceId,
+        g.pciAddress ? `${g.label} (${g.pciAddress})` : g.label,
+      ]),
+    );
+  }, [liveSeries]);
+
+  const deviceOptions = useMemo(() => {
+    if (agentId !== selectedAgentId) return [];
+    const devices = new Map<string, string>();
+    for (const s of Object.values(liveSeries)) {
+      if (s.type !== metricType) continue;
+      if (devices.has(s.deviceId)) continue;
+      const friendly =
+        gpuLabelByDeviceId.get(s.deviceId) ??
+        formatAnalysisDeviceId(s.deviceId) ??
+        s.deviceLabel ??
+        s.deviceId;
+      devices.set(s.deviceId, friendly);
+    }
+    return [...devices.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([value, label]) => ({ value, label }));
+  }, [agentId, gpuLabelByDeviceId, liveSeries, metricType, selectedAgentId]);
+
+  const activeDeviceId =
+    selectedDeviceId !== "all" && deviceOptions.some((d) => d.value === selectedDeviceId)
+      ? selectedDeviceId
+      : "all";
+  const deviceFilter = activeDeviceId === "all" ? undefined : activeDeviceId;
+
+  const deviceItems = useMemo(
+    () => [
+      { value: "all", label: `All devices (${deviceOptions.length})` },
+      ...deviceOptions,
+    ],
+    [deviceOptions],
+  );
 
   useEffect(() => {
     if (selectedAgentId && !agentId) setAgentId(selectedAgentId);
@@ -230,6 +279,12 @@ export function ComparePage() {
     });
   };
 
+  const formatOverlayDeviceTag = useCallback(
+    (deviceId: string) =>
+      gpuLabelByDeviceId.get(deviceId) ?? formatAnalysisDeviceId(deviceId) ?? deviceId,
+    [gpuLabelByDeviceId],
+  );
+
   const runOverlay = useCallback(
     async (spec: {
       windows: OverlayWindow[];
@@ -261,6 +316,8 @@ export function ComparePage() {
                 sigma,
                 "baseline",
                 spec.edsK,
+                undefined,
+                firstWindow.deviceId,
               ),
             );
             results.push(first);
@@ -279,6 +336,7 @@ export function ComparePage() {
                     "comparison",
                     spec.edsK,
                     baselines,
+                    window.deviceId,
                   ),
                 ),
               );
@@ -290,7 +348,15 @@ export function ComparePage() {
                   runAnalysis(
                     baseUrl,
                     window.agentId,
-                    buildComparePayload(window.from, window.to, metricType, sigma),
+                    buildComparePayload(
+                      window.from,
+                      window.to,
+                      metricType,
+                      sigma,
+                      undefined,
+                      undefined,
+                      window.deviceId,
+                    ),
                   ),
                 ),
               )),
@@ -318,31 +384,57 @@ export function ComparePage() {
               from: toRFC3339(window.from),
               to: toRFC3339(window.to),
               metricType,
+              deviceId: window.deviceId,
               limit: METRICS_LIMIT,
             }),
           ),
         );
-        const raw = points.map(parseMetricPoints);
-        if (raw.some((series) => series.length < 2)) {
+
+        const groupedByWindow = points.map((windowPoints) =>
+          groupMetricPointsByDevice(windowPoints).filter((g) => g.points.length >= 2),
+        );
+        if (groupedByWindow.some((groups) => groups.length === 0)) {
           setError(spec.shortMessage);
           clearResults();
           await analysisPromise;
           return;
         }
 
-        const slices =
-          spec.align === "elapsed"
-            ? raw.map((series, index) => toRelativeElapsed(series, spec.windows[index].from))
-            : raw.map((series) => ({
-                xs: series.map((point) => point.tMs / 1000),
-                ys: series.map((point) => point.value),
-              }));
-        const aligned = alignOnX(slices);
+        const hasMultiDevice = groupedByWindow.some((groups) => groups.length > 1);
+        const expanded: {
+          label: string;
+          color: string;
+          slice: { xs: number[]; ys: number[] };
+        }[] = [];
+
+        let colorIdx = 0;
+        groupedByWindow.forEach((groups, winIndex) => {
+          const window = spec.windows[winIndex];
+          for (const group of groups) {
+            const slice =
+              spec.align === "elapsed"
+                ? toRelativeElapsed(group.points, window.from)
+                : {
+                    xs: group.points.map((point) => point.tMs / 1000),
+                    ys: group.points.map((point) => point.value),
+                  };
+            const label = hasMultiDevice
+              ? `${window.label} · ${formatOverlayDeviceTag(group.deviceId)}`
+              : window.label;
+            const color = hasMultiDevice
+              ? COMPARISON_COLORS[colorIdx % COMPARISON_COLORS.length]
+              : window.color;
+            colorIdx++;
+            expanded.push({ label, color, slice });
+          }
+        });
+
+        const aligned = alignOnX(expanded.map((entry) => entry.slice));
         setChartX(aligned.x);
         setChartSeries(
           aligned.ys.map((values, index) => ({
-            label: spec.windows[index].label,
-            color: spec.windows[index].color,
+            label: expanded[index].label,
+            color: expanded[index].color,
             values,
           })),
         );
@@ -369,7 +461,7 @@ export function ComparePage() {
         setLoading(false);
       }
     },
-    [baseUrl, clearResults, metricType, sigma],
+    [baseUrl, clearResults, formatOverlayDeviceTag, metricType, sigma],
   );
 
   const runTimeShiftCompareAndAnalyze = useCallback(async () => {
@@ -400,6 +492,7 @@ export function ComparePage() {
           to: a.to,
           label: "Window A (Baseline)",
           color: COMPARISON_COLORS[0],
+          deviceId: deviceFilter,
         },
         {
           agentId,
@@ -407,6 +500,7 @@ export function ComparePage() {
           to: b.to,
           label: "Window B (Comparison)",
           color: COMPARISON_COLORS[1],
+          deviceId: deviceFilter,
         },
       ],
       align: "elapsed",
@@ -424,6 +518,7 @@ export function ComparePage() {
     winATo,
     winBFrom,
     winBTo,
+    deviceFilter,
     isPower,
     kValue,
     runOverlay,
@@ -500,6 +595,8 @@ export function ComparePage() {
           sigma,
           "baseline",
           edsK,
+          undefined,
+          deviceFilter,
         );
         const baselines = isPower
           ? buildEnergyBaselines(
@@ -518,6 +615,7 @@ export function ComparePage() {
               "comparison",
               edsK,
               baselines,
+              deviceFilter,
             ),
           },
         ];
@@ -570,6 +668,7 @@ export function ComparePage() {
     winATo,
     winBFrom,
     winBTo,
+    deviceFilter,
     isPower,
     kValue,
     baseUrl,
@@ -672,6 +771,30 @@ export function ComparePage() {
                       {agents.map((agent) => (
                         <SelectItem key={agent.id} value={agent.id} className="font-mono">
                           {agent.id}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+
+              {mode === "time-shift" && deviceOptions.length > 1 && (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="compare-device">Device</Label>
+                  <Select
+                    value={activeDeviceId}
+                    items={deviceItems}
+                    onValueChange={(value) => {
+                      if (value != null) setSelectedDeviceId(value);
+                    }}
+                  >
+                    <SelectTrigger id="compare-device" className="font-mono">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {deviceItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value} className="font-mono">
+                          {item.label}
                         </SelectItem>
                       ))}
                     </SelectContent>

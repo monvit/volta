@@ -15,9 +15,11 @@ import {
 } from "@/components/ui/select";
 import { AnalysisResults } from "@/features/analysis/analysis-results";
 import { formatAnalysisKeyLabel } from "@/lib/analysis";
-import { cn } from "@/lib/utils";
 import { fromDatetimeLocalValue, toDatetimeLocalValue, toRFC3339 } from "@/lib/compare";
 import { WINDOW_MS } from "@/lib/compare-runs";
+import { groupGpuSeries } from "@/lib/gpu-groups";
+import { CATEGORIES } from "@/lib/metrics";
+import { cn } from "@/lib/utils";
 import { useAgentActions, useAgents, useSelectedAgentId } from "@/stores/agent-store";
 import {
   useAnalysisActions,
@@ -33,6 +35,7 @@ type WindowPreset = "15m" | "1h" | "6h" | "24h" | "custom";
 const MAX_SELECTED_SERIES = 8; // 8 * 7 / 2 = 28 pairs (server max is 32)
 
 const PRESET_MS = WINDOW_MS;
+const CATEGORY_RANK = new Map(CATEGORIES.map((c, idx) => [c.id, idx]));
 
 interface SubmittedOptions {
   smaPeriod: number;
@@ -61,7 +64,21 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
   const agentId = useSelectedAgentId();
   const { selectAgent } = useAgentActions();
   const seriesMap = useSeries();
-  const seriesOptions = useMemo(() => Object.values(seriesMap), [seriesMap]);
+  const seriesOptions = useMemo(
+    () =>
+      Object.values(seriesMap).sort(
+        (a, b) =>
+          (CATEGORY_RANK.get(a.category) ?? 99) - (CATEGORY_RANK.get(b.category) ?? 99) ||
+          a.deviceId.localeCompare(b.deviceId) ||
+          a.label.localeCompare(b.label),
+      ),
+    [seriesMap],
+  );
+  const gpuGroupByDeviceId = useMemo(() => {
+    const gpuSeries = seriesOptions.filter((s) => s.category === "gpu");
+    return new Map(groupGpuSeries(gpuSeries).map((g) => [g.deviceId, g]));
+  }, [seriesOptions]);
+  const hasMultipleGpus = gpuGroupByDeviceId.size > 1;
 
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [preset, setPreset] = useState<WindowPreset>("1h");
@@ -284,6 +301,12 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
               {seriesOptions.map((item) => {
                 const selected = selectedKeys.includes(item.analysisKey);
                 const disabled = !selected && selectedKeys.length >= MAX_SELECTED_SERIES;
+                const gpu =
+                  item.category === "gpu" ? gpuGroupByDeviceId.get(item.deviceId) : undefined;
+                const chipLabel =
+                  gpu && hasMultipleGpus
+                    ? `${gpu.label} · ${item.label}`
+                    : formatAnalysisKeyLabel(item.analysisKey);
                 return (
                   <Button
                     key={item.key}
@@ -292,6 +315,7 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
                     variant={selected ? "default" : "outline"}
                     aria-pressed={selected}
                     disabled={disabled}
+                    title={gpu?.pciAddress ? `${gpu.label} (${gpu.pciAddress})` : undefined}
                     className={cn(
                       selected && "font-semibold shadow-sm ring-1 ring-primary/40",
                       !selected && "text-muted-foreground",
@@ -299,7 +323,14 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
                     onClick={() => toggleSeries(item.analysisKey)}
                   >
                     {selected ? <CheckIcon weight="bold" data-icon="inline-start" /> : null}
-                    {formatAnalysisKeyLabel(item.analysisKey)}
+                    {gpu && hasMultipleGpus && (
+                      <span
+                        className="size-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: gpu.color }}
+                        aria-hidden
+                      />
+                    )}
+                    {chipLabel}
                   </Button>
                 );
               })}
