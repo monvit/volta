@@ -12,6 +12,7 @@ import type { LiveSeries } from "@/stores/metrics-store";
 interface LiveChartProps {
   series: LiveSeries;
   height?: number;
+  color?: string;
   /** Overrides the live buffer, used by the history view. */
   times?: number[];
   values?: number[];
@@ -19,8 +20,15 @@ interface LiveChartProps {
 }
 
 /** Live or history metric chart for a single series, with optional smoothing overlays. */
-export function LiveChart({ series, height = 260, times, values, filters }: LiveChartProps) {
-  const color = CATEGORY_COLOR[series.category];
+export function LiveChart({
+  series,
+  height = 260,
+  color: colorOverride,
+  times,
+  values,
+  filters,
+}: LiveChartProps) {
+  const color = colorOverride ?? CATEGORY_COLOR[series.category];
   const meta = getMetricMeta(series.type);
   const { axis: meanStroke } = useChartChromeColors();
   const plotTimes = times ?? series.times;
