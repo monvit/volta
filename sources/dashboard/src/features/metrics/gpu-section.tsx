@@ -3,14 +3,15 @@ import { GraphicsCardIcon, RowsIcon, SquaresFourIcon } from "@phosphor-icons/rea
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/features/metrics/metric-card";
-import { formatBytes, formatCelsius, formatPercent, formatWatts } from "@/lib/format";
 import {
+  formatGpuTitle,
   GPU_METRIC_TYPE,
   groupGpuByMetric,
   groupGpuSeries,
   summarizeGpuGroups,
   type GpuDeviceGroup,
 } from "@/lib/gpu-groups";
+import { formatMetricValue } from "@/lib/metrics";
 import type { LiveSeries } from "@/stores/metrics-store";
 import { useGpuGroupMode, useUiActions } from "@/stores/ui-store";
 
@@ -19,52 +20,68 @@ interface GpuSectionProps {
   onOpen: (key: string) => void;
 }
 
-function fmt(formatted: { value: string; unit: string }) {
+const SUMMARY_METRICS = [
+  { field: "powerW", aggField: "totalPowerW", label: "Total Power", type: GPU_METRIC_TYPE.POWER },
+  {
+    field: "utilizationPct",
+    aggField: "avgUtilizationPct",
+    label: "Avg Util",
+    type: GPU_METRIC_TYPE.UTILIZATION,
+  },
+  { field: "tempC", aggField: "maxTempC", label: "Peak Temp", type: GPU_METRIC_TYPE.TEMPERATURE },
+  {
+    field: "vramUsedBytes",
+    aggField: "totalVramUsedBytes",
+    label: "Total VRAM",
+    type: GPU_METRIC_TYPE.VRAM_USED,
+  },
+] as const;
+
+const UTIL_METRIC_TYPES = new Set<number>([
+  GPU_METRIC_TYPE.UTILIZATION,
+  GPU_METRIC_TYPE.SHARED_MEMORY_UTILIZATION,
+  GPU_METRIC_TYPE.COMPUTE_UNIT_UTILIZATION,
+  GPU_METRIC_TYPE.REGISTER_UTILIZATION,
+]);
+
+const GROUP_MODES = [
+  { mode: "gpu", label: "By GPU", Icon: RowsIcon },
+  { mode: "metric", label: "By Metric", Icon: SquaresFourIcon },
+] as const;
+
+function fmt(type: number, value: number) {
+  const formatted = formatMetricValue(type, value);
   return formatted.unit ? `${formatted.value} ${formatted.unit}` : formatted.value;
 }
 
 function formatMetricAggregate(type: number, items: readonly { series: LiveSeries }[]) {
-  const finite = items.map((i) => i.series.last).filter((v) => Number.isFinite(v));
+  const finite = items.map((i) => i.series.last).filter(Number.isFinite);
   if (finite.length < 2) return null;
 
-  if (type === GPU_METRIC_TYPE.POWER) {
-    const sum = finite.reduce((acc, v) => acc + v, 0);
-    return `Total ${fmt(formatWatts(sum))}`;
-  }
-  if (type === GPU_METRIC_TYPE.VRAM_USED) {
-    const sum = finite.reduce((acc, v) => acc + v, 0);
-    return `Total ${fmt(formatBytes(sum))}`;
+  const sum = () => finite.reduce((acc, v) => acc + v, 0);
+  if (type === GPU_METRIC_TYPE.POWER || type === GPU_METRIC_TYPE.VRAM_USED) {
+    return `Total ${fmt(type, sum())}`;
   }
   if (type === GPU_METRIC_TYPE.TEMPERATURE) {
-    const peak = Math.max(...finite);
-    return `Peak ${fmt(formatCelsius(peak))}`;
+    return `Peak ${fmt(type, Math.max(...finite))}`;
   }
-  if (
-    type === GPU_METRIC_TYPE.UTILIZATION ||
-    type === GPU_METRIC_TYPE.SHARED_MEMORY_UTILIZATION ||
-    type === GPU_METRIC_TYPE.COMPUTE_UNIT_UTILIZATION ||
-    type === GPU_METRIC_TYPE.REGISTER_UTILIZATION
-  ) {
-    const avg = finite.reduce((acc, v) => acc + v, 0) / finite.length;
-    return `Avg ${fmt(formatPercent(avg))}`;
+  if (UTIL_METRIC_TYPES.has(type)) {
+    return `Avg ${fmt(type, sum() / finite.length)}`;
   }
   return null;
 }
 
 function GpuInlineStats({ gpu }: { gpu: GpuDeviceGroup<LiveSeries> }) {
-  const parts: string[] = [];
-  if (gpu.summary.powerW != null) parts.push(fmt(formatWatts(gpu.summary.powerW)));
-  if (gpu.summary.utilizationPct != null) parts.push(fmt(formatPercent(gpu.summary.utilizationPct)));
-  if (gpu.summary.tempC != null) parts.push(fmt(formatCelsius(gpu.summary.tempC)));
-  if (gpu.summary.vramUsedBytes != null) parts.push(fmt(formatBytes(gpu.summary.vramUsedBytes)));
-
+  const parts = SUMMARY_METRICS.flatMap(({ field, label, type }) =>
+    gpu.summary[field] != null ? [{ key: label, text: fmt(type, gpu.summary[field]) }] : [],
+  );
   if (parts.length === 0) return null;
   return (
     <span className="ml-auto flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
       {parts.map((part, idx) => (
-        <span key={part} className="inline-flex items-center gap-2">
+        <span key={part.key} className="inline-flex items-center gap-2">
           {idx > 0 && <span className="text-border">·</span>}
-          <span>{part}</span>
+          <span>{part.text}</span>
         </span>
       ))}
     </span>
@@ -78,7 +95,6 @@ export function GpuSection({ series, onOpen }: GpuSectionProps) {
 
   const gpuGroups = useMemo(() => groupGpuSeries(series), [series]);
   const aggregate = useMemo(() => summarizeGpuGroups(gpuGroups), [gpuGroups]);
-  const isMultiGpu = gpuGroups.length > 1;
 
   // Reset filter to "all" if the selected GPU is no longer present (e.g. agent switched).
   const activeDeviceId =
@@ -88,9 +104,7 @@ export function GpuSection({ series, onOpen }: GpuSectionProps) {
 
   const visibleGroups = useMemo(
     () =>
-      activeDeviceId === "all"
-        ? gpuGroups
-        : gpuGroups.filter((g) => g.deviceId === activeDeviceId),
+      activeDeviceId === "all" ? gpuGroups : gpuGroups.filter((g) => g.deviceId === activeDeviceId),
     [activeDeviceId, gpuGroups],
   );
 
@@ -99,7 +113,7 @@ export function GpuSection({ series, onOpen }: GpuSectionProps) {
   if (gpuGroups.length === 0) return null;
 
   // Single GPU: render cleanly without multi-GPU grouping chrome.
-  if (!isMultiGpu) {
+  if (gpuGroups.length === 1) {
     const [gpu] = gpuGroups;
     return (
       <section className="flex flex-col gap-3">
@@ -117,25 +131,9 @@ export function GpuSection({ series, onOpen }: GpuSectionProps) {
     );
   }
 
-  const summaryItems: { label: string; value: string }[] = [];
-  if (aggregate.totalPowerW != null) {
-    summaryItems.push({ label: "Total Power", value: fmt(formatWatts(aggregate.totalPowerW)) });
-  }
-  if (aggregate.avgUtilizationPct != null) {
-    summaryItems.push({
-      label: "Avg Util",
-      value: fmt(formatPercent(aggregate.avgUtilizationPct)),
-    });
-  }
-  if (aggregate.maxTempC != null) {
-    summaryItems.push({ label: "Peak Temp", value: fmt(formatCelsius(aggregate.maxTempC)) });
-  }
-  if (aggregate.totalVramUsedBytes != null) {
-    summaryItems.push({
-      label: "Total VRAM",
-      value: fmt(formatBytes(aggregate.totalVramUsedBytes)),
-    });
-  }
+  const summaryItems = SUMMARY_METRICS.flatMap(({ aggField, label, type }) =>
+    aggregate[aggField] != null ? [{ label, value: fmt(type, aggregate[aggField]) }] : [],
+  );
 
   return (
     <section className="flex flex-col gap-4">
@@ -149,24 +147,18 @@ export function GpuSection({ series, onOpen }: GpuSectionProps) {
 
         {activeDeviceId === "all" && (
           <div className="ml-auto flex items-center gap-1 border border-border p-0.5">
-            <Button
-              type="button"
-              variant={groupMode === "gpu" ? "secondary" : "ghost"}
-              size="xs"
-              onClick={() => setGpuGroupMode("gpu")}
-            >
-              <RowsIcon />
-              By GPU
-            </Button>
-            <Button
-              type="button"
-              variant={groupMode === "metric" ? "secondary" : "ghost"}
-              size="xs"
-              onClick={() => setGpuGroupMode("metric")}
-            >
-              <SquaresFourIcon />
-              By Metric
-            </Button>
+            {GROUP_MODES.map(({ mode, label, Icon }) => (
+              <Button
+                key={mode}
+                type="button"
+                variant={groupMode === mode ? "secondary" : "ghost"}
+                size="xs"
+                onClick={() => setGpuGroupMode(mode)}
+              >
+                <Icon />
+                {label}
+              </Button>
+            ))}
           </div>
         )}
       </div>
@@ -205,7 +197,7 @@ export function GpuSection({ series, onOpen }: GpuSectionProps) {
               size="xs"
               variant={active ? "secondary" : "outline"}
               onClick={() => setSelectedDeviceId(active ? "all" : gpu.deviceId)}
-              title={gpu.pciAddress ? `${gpu.label} (${gpu.pciAddress})` : gpu.label}
+              title={formatGpuTitle(gpu)}
               className="gap-1.5"
             >
               <span

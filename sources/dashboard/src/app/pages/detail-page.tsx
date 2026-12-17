@@ -18,8 +18,8 @@ import {
   DetailChartFilters,
 } from "@/features/metrics/detail-chart-filters";
 import { LiveChart } from "@/features/metrics/live-chart";
-import { toDatetimeLocalValue, fromDatetimeLocalValue } from "@/lib/compare";
-import { groupGpuSeries } from "@/lib/gpu-groups";
+import { fromDatetimeLocalValue, parseMetricPoints, toDatetimeLocalValue } from "@/lib/compare";
+import { indexGpuGroups } from "@/lib/gpu-groups";
 import { CATEGORIES, formatMetricValue } from "@/lib/metrics";
 import { computeStats } from "@/lib/stats";
 import { useSelectedAgentId } from "@/stores/agent-store";
@@ -56,10 +56,7 @@ export function DetailPage() {
   const baseUrl = useBaseUrl();
   const agentId = useSelectedAgentId();
 
-  const gpuGroupByDeviceId = useMemo(() => {
-    const gpuSeries = Object.values(allSeries).filter((s) => s.category === "gpu");
-    return new Map(groupGpuSeries(gpuSeries).map((g) => [g.deviceId, g]));
-  }, [allSeries]);
+  const gpuGroupByDeviceId = useMemo(() => indexGpuGroups(Object.values(allSeries)), [allSeries]);
 
   const siblingDevices = useMemo(() => {
     if (!series) return [];
@@ -68,7 +65,8 @@ export function DetailPage() {
       .sort((a, b) => a.deviceId.localeCompare(b.deviceId));
   }, [allSeries, series]);
 
-  const activeGpu = series?.category === "gpu" ? gpuGroupByDeviceId.get(series.deviceId) : undefined;
+  const activeGpu =
+    series?.category === "gpu" ? gpuGroupByDeviceId.get(series.deviceId) : undefined;
 
   const [chartFilters, setChartFilters] = useState(DEFAULT_DETAIL_CHART_FILTERS);
   const [mode, setMode] = useState<DetailMode>("live");
@@ -108,12 +106,9 @@ export function DetailPage() {
           signal,
         });
 
-        const filtered = points.filter((p) => pointMatchesDevice(p.device_id, seriesDeviceId));
-        const parsed = filtered
-          .map((p) => ({ tMs: Date.parse(p.ts), value: p.value }))
-          .filter((p) => Number.isFinite(p.tMs) && Number.isFinite(p.value))
-          .sort((a, b) => a.tMs - b.tMs);
-
+        const parsed = parseMetricPoints(
+          points.filter((p) => pointMatchesDevice(p.device_id, seriesDeviceId)),
+        );
         setHistoryTimes(parsed.map((p) => p.tMs));
         setHistoryValues(parsed.map((p) => p.value));
       } catch (err) {

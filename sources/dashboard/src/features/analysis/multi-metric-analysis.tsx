@@ -17,7 +17,7 @@ import { AnalysisResults } from "@/features/analysis/analysis-results";
 import { formatAnalysisKeyLabel } from "@/lib/analysis";
 import { fromDatetimeLocalValue, toDatetimeLocalValue, toRFC3339 } from "@/lib/compare";
 import { WINDOW_MS } from "@/lib/compare-runs";
-import { groupGpuSeries } from "@/lib/gpu-groups";
+import { formatGpuTitle, indexGpuGroups } from "@/lib/gpu-groups";
 import { CATEGORIES } from "@/lib/metrics";
 import { cn } from "@/lib/utils";
 import { useAgentActions, useAgents, useSelectedAgentId } from "@/stores/agent-store";
@@ -74,10 +74,7 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
       ),
     [seriesMap],
   );
-  const gpuGroupByDeviceId = useMemo(() => {
-    const gpuSeries = seriesOptions.filter((s) => s.category === "gpu");
-    return new Map(groupGpuSeries(gpuSeries).map((g) => [g.deviceId, g]));
-  }, [seriesOptions]);
+  const gpuGroupByDeviceId = useMemo(() => indexGpuGroups(seriesOptions), [seriesOptions]);
   const hasMultipleGpus = gpuGroupByDeviceId.size > 1;
 
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
@@ -315,7 +312,7 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
                     variant={selected ? "default" : "outline"}
                     aria-pressed={selected}
                     disabled={disabled}
-                    title={gpu?.pciAddress ? `${gpu.label} (${gpu.pciAddress})` : undefined}
+                    title={gpu?.pciAddress ? formatGpuTitle(gpu) : undefined}
                     className={cn(
                       selected && "font-semibold shadow-sm ring-1 ring-primary/40",
                       !selected && "text-muted-foreground",

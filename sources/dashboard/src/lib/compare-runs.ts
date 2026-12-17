@@ -181,17 +181,15 @@ export function comparisonPayload(
   baselines?: Record<string, EnergyBaselineRef>,
   deviceId?: string,
 ): ComparePayload {
-  if (role === "baseline") {
-    return buildComparePayload(fromMs, toMs, metricType, sigma, edsK, undefined, deviceId);
-  }
   const hasBaselines = baselines != null && Object.keys(baselines).length > 0;
+  const carryEds = role === "baseline" || hasBaselines;
   return buildComparePayload(
     fromMs,
     toMs,
     metricType,
     sigma,
-    hasBaselines ? edsK : undefined,
-    hasBaselines ? baselines : undefined,
+    carryEds ? edsK : undefined,
+    role === "comparison" && hasBaselines ? baselines : undefined,
     deviceId,
   );
 }
