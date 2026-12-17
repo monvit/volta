@@ -3,14 +3,13 @@
 #include <grpcpp/create_channel.h>
 
 #include <fstream>
+#include <system_error>
 
 #include "buffer.h"
 
 namespace volta {
 namespace agent {
 namespace client {
-
-std::filesystem::path Client::kUUIDFile = "agent.uuid";
 
 Client::Client(std::shared_ptr<grpc::Channel> channel, config::Config& config,
                std::shared_ptr<::volta::agent::MetricsBuffer> buffer,
@@ -40,46 +39,74 @@ std::shared_ptr<grpc::Channel> Client::CreateChannel(
 }
 
 bool Client::LoadUUID(std::string& out_uuid) {
-  std::ifstream f(kUUIDFile);
-  if (!f.is_open()) {
+  std::ifstream f(config_.uuid_path);
+  if (!std::getline(f, out_uuid) || out_uuid.empty()) {
+    logger_->Log(LogLevel::DEBUG_LEVEL, "No agent UUID found at {}",
+                 config_.uuid_path.string());
     return false;
   }
-
-  std::getline(f, out_uuid);
-  return !out_uuid.empty();
+  logger_->Log(LogLevel::INFO_LEVEL, "Loaded agent UUID from {}",
+               config_.uuid_path.string());
+  return true;
 }
 
 void Client::SaveUUID(const std::string& uuid) {
+  const auto& path = config_.uuid_path;
+  auto fail = [&](const std::string& msg) {
+    logger_->Log(LogLevel::ERROR_LEVEL, "{}", msg);
+    connect_reactor_->EnqueueWrite(connect_reactor_->CreateMessage(
+        ::volta::MessageType::MESSAGE_ERROR, msg));
+  };
+
   if (uuid.empty()) {
-    logger_->Log(LogLevel::ERROR_LEVEL, "Cannot save empty UUID");
-    connect_reactor_->EnqueueWrite(
-        connect_reactor_->CreateMessage(::volta::MessageType::MESSAGE_ERROR,
-                                        "Empty UUID received from server"));
-    return;
-  } else if (std::filesystem::exists(kUUIDFile)) {
-    logger_->Log(LogLevel::ERROR_LEVEL,
-                 "UUID file already exists, refusing to overwrite");
-    connect_reactor_->EnqueueWrite(
-        connect_reactor_->CreateMessage(::volta::MessageType::MESSAGE_ERROR,
-                                        "UUID file already exists on agent"));
+    fail("Empty UUID received from server");
     return;
   }
+  std::error_code ec;
+  const auto existing = std::filesystem::status(path, ec);
+  if (existing.type() == std::filesystem::file_type::not_found) {
+    ec.clear();
+  } else if (ec || !std::filesystem::is_regular_file(existing)) {
+    fail("UUID path already exists or is inaccessible: " + path.string());
+    return;
+  } else {
+    std::ifstream in(path);
+    std::string current;
+    // An empty file is not a stored id. LoadUUID ignores it, so replace it
+    // instead of leaving the agent unable to persist the server-assigned id.
+    if (!in || (std::getline(in, current) && !current.empty())) {
+      fail("UUID path already exists or is inaccessible: " + path.string());
+      return;
+    }
+  }
 
-  std::filesystem::path tmp = kUUIDFile;
+  // Write to a temp file and rename so a partial UUID file is never left.
+  auto tmp = path;
   tmp += ".tmp";
-
-  {
-    std::ofstream f(tmp, std::ios::trunc);
-    f << uuid;
-    f.flush();
+  if (path.has_parent_path()) {
+    std::filesystem::create_directories(path.parent_path(), ec);
+  }
+  if (!ec) {
+    std::ofstream f(tmp);
+    if (!(f << uuid << std::flush)) {
+      ec = std::make_error_code(std::errc::io_error);
+    }
+  }
+  if (!ec) {
+    std::filesystem::rename(tmp, path, ec);
+  }
+  if (ec) {
+    std::error_code ignored;
+    std::filesystem::remove(tmp, ignored);
+    fail("Failed to save UUID file " + path.string() + ": " + ec.message());
+    return;
   }
 
-  std::filesystem::rename(tmp, kUUIDFile);
   id_ = uuid;
+  logger_->Log(LogLevel::INFO_LEVEL, "Saved agent UUID to {}", path.string());
 }
 
 void Client::Connect() {
-  // TODO: handle case where UUID file exists but is empty or invalid
   LoadUUID(id_);
 
   connect_reactor_ = std::make_unique<ConnectReactor>(

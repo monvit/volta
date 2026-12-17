@@ -13,6 +13,7 @@ namespace cli {
 struct AgentOptions {
   std::optional<std::filesystem::path> config_path;
   std::optional<logging::LogLevel> log_level;
+  std::optional<std::filesystem::path> uuid_path;
   bool show_help = false;
 };
 

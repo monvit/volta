@@ -6,7 +6,6 @@
 #include <fstream>
 #include <iostream>
 #include <string>
-#include <string_view>
 #include <system_error>
 
 #include "cli/dispatch.h"
@@ -141,7 +140,8 @@ int RunVoltaCli(int argc, const char* argv[]) {
 
 void PrintAgentHelp(const char* prog) {
   std::cout << "Usage: " << prog
-            << " [--config PATH] [--log-level LEVEL] [--help]\n"
+            << " [--config PATH] [--log-level LEVEL] [--uuid-path PATH]"
+            << " [--help]\n"
             << "\n"
             << "Volta monitoring agent (voltad).\n"
             << "Log levels: trace, debug, info, warning, error.\n"
@@ -181,6 +181,19 @@ std::optional<AgentOptions> ParseAgentOptions(int argc,
           ParseLogLevel(arg.substr(std::string("--log-level=").size()));
       if (!level) return std::nullopt;
       opts.log_level = *level;
+      continue;
+    }
+    if (arg == "--uuid-path") {
+      if (i + 1 >= argc) return std::nullopt;
+      const std::string path = argv[++i];
+      if (path.empty()) return std::nullopt;
+      opts.uuid_path = std::filesystem::path(path);
+      continue;
+    }
+    if (arg.starts_with("--uuid-path=")) {
+      const std::string path = arg.substr(std::string("--uuid-path=").size());
+      if (path.empty()) return std::nullopt;
+      opts.uuid_path = std::filesystem::path(path);
       continue;
     }
     return std::nullopt;
