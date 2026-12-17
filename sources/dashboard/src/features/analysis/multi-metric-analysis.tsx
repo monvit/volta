@@ -6,13 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { AgentSelect } from "@/features/agents/agent-select";
 import { AnalysisResults } from "@/features/analysis/analysis-results";
 import { formatAnalysisKeyLabel } from "@/lib/analysis";
 import { cn } from "@/lib/utils";
@@ -189,29 +183,14 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
       <Card className="gap-4 p-4">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <Field id="multi-metric-agent" label="Agent" className="sm:col-span-2 lg:col-span-1">
-            <Select
+            <AgentSelect
+              id="multi-metric-agent"
+              agents={agents}
               value={agentId ?? ""}
-              items={
-                agents.length === 0
-                  ? [{ value: "", label: "No agents" }]
-                  : agents.map((agent) => ({ value: agent.id, label: agent.id }))
-              }
               onValueChange={(value) => {
                 if (value) selectAgent(value);
               }}
-            >
-              <SelectTrigger id="multi-metric-agent" className="font-mono">
-                <SelectValue placeholder="No agents" />
-              </SelectTrigger>
-              <SelectContent>
-                {agents.length === 0 && <SelectItem value="">No agents</SelectItem>}
-                {agents.map((agent) => (
-                  <SelectItem key={agent.id} value={agent.id} className="font-mono">
-                    {agent.id}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            />
           </Field>
 
           <Field id="multi-metric-bucket" label="Bucket (s)">

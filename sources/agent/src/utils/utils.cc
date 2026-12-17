@@ -73,6 +73,29 @@ std::string GenerateUUIDv4() {
   return oss.str();
 }
 
+std::string GetHostname() {
+  char buf[256];
+  if (gethostname(buf, sizeof(buf)) != 0) {
+    return "";
+  }
+  buf[sizeof(buf) - 1] = '\0';
+  return std::string(buf);
+}
+
+std::optional<std::string> NormalizeAlias(std::string_view raw) {
+  constexpr std::string_view kAsciiSpace = " \t\n\v\f\r";
+  const auto first = raw.find_first_not_of(kAsciiSpace);
+  if (first == std::string_view::npos) return std::string{};
+  const auto trimmed =
+      raw.substr(first, raw.find_last_not_of(kAsciiSpace) - first + 1);
+  if (trimmed.size() > kMaxAliasLength) return std::nullopt;
+
+  for (unsigned char c : trimmed) {
+    if (c < 0x20 || c > 0x7E) return std::nullopt;
+  }
+  return std::string(trimmed);
+}
+
 }  // namespace utils
 }  // namespace agent
 }  // namespace volta

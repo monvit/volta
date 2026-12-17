@@ -5,6 +5,7 @@
 #include <fstream>
 
 #include "buffer.h"
+#include "utils/utils.h"
 
 namespace volta {
 namespace agent {
@@ -82,8 +83,12 @@ void Client::Connect() {
   // TODO: handle case where UUID file exists but is empty or invalid
   LoadUUID(id_);
 
-  connect_reactor_ = std::make_unique<ConnectReactor>(
-      this, id_, stub_.get(), logger_->WithName("ConnectReactor"));
+  const std::string hostname = utils::GetHostname();
+  const std::string alias = config_.alias.value_or("");
+
+  connect_reactor_ =
+      std::make_unique<ConnectReactor>(this, id_, hostname, alias, stub_.get(),
+                                       logger_->WithName("ConnectReactor"));
   grpc::Status status = connect_reactor_->Await();
 
   if (!status.ok()) {

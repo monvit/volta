@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -67,6 +68,7 @@ struct Config {
       std::chrono::milliseconds(kDefaultTimeWindowMs);
   std::filesystem::path dump_dir = kDefaultDumpPath;
   logging::LogLevel log_level = logging::LogLevel::INFO_LEVEL;
+  std::optional<std::string> alias;
 };
 
 }  // namespace config

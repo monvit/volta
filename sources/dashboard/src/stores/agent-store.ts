@@ -4,6 +4,8 @@ import type { Agent } from "@/api/client";
 interface AgentActions {
   /** Replaces the agent list, keeping the current selection if still present, else picking the first. */
   setAgents: (agents: Agent[]) => void;
+  /** Updates a single agent in place (e.g. after renaming its alias). */
+  upsertAgent: (agent: Agent) => void;
   selectAgent: (id: string | null) => void;
 }
 
@@ -22,12 +24,24 @@ const useAgentStore = create<AgentState>((set, get) => ({
       const keep = current !== null && agents.some((a) => a.id === current);
       set({ agents, selectedAgentId: keep ? current : (agents[0]?.id ?? null) });
     },
+    upsertAgent: (agent) => {
+      set((state) => {
+        const exists = state.agents.some((a) => a.id === agent.id);
+        return {
+          agents: exists
+            ? state.agents.map((a) => (a.id === agent.id ? agent : a))
+            : [...state.agents, agent],
+        };
+      });
+    },
     selectAgent: (id) => set({ selectedAgentId: id }),
   },
 }));
 
 export const useAgents = () => useAgentStore((s) => s.agents);
 export const useSelectedAgentId = () => useAgentStore((s) => s.selectedAgentId);
+export const useSelectedAgent = () =>
+  useAgentStore((s) => s.agents.find((a) => a.id === s.selectedAgentId) ?? null);
 export const useAgentActions = () => useAgentStore((s) => s.actions);
 
 /** Stable action handle for non-React callers (connection flow, stream hook). */

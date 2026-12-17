@@ -13,6 +13,7 @@
 #include "collectors/collector.h"
 #include "config/config_loader.h"
 #include "gtest/gtest.h"
+#include "utils/utils.h"
 
 namespace volta {
 namespace agent {
@@ -264,6 +265,71 @@ TEST_F(ConfigResolutionTest, RelativeConfigPath) {
   ASSERT_TRUE(resolved.path.has_value());
   EXPECT_EQ(*resolved.path, std::filesystem::path("rel.conf"));
   EXPECT_EQ(resolved.source, ConfigSource::kCli);
+}
+
+TEST_F(ConfigResolutionTest, LoadsAndSerializesAlias) {
+  const auto path =
+      WriteFile(tmp_.path(), "alias.conf", "alias = \"  lab-gpu-01  \"\n");
+  const auto loaded = ConfigLoader::LoadConfig(path);
+  ASSERT_TRUE(loaded.alias.has_value());
+  EXPECT_EQ(*loaded.alias, "lab-gpu-01");
+
+  const auto serialized_path = WriteFile(tmp_.path(), "roundtrip.conf",
+                                         ConfigLoader::SerializeConfig(loaded));
+  const auto reloaded = ConfigLoader::LoadConfig(serialized_path);
+  ASSERT_TRUE(reloaded.alias.has_value());
+  EXPECT_EQ(*reloaded.alias, "lab-gpu-01");
+}
+
+TEST_F(ConfigResolutionTest, RejectsInvalidAliasInConfig) {
+  const std::string too_long(utils::kMaxAliasLength + 1, 'a');
+  const auto long_path =
+      WriteFile(tmp_.path(), "long.conf", "alias = \"" + too_long + "\"\n");
+  EXPECT_FALSE(ConfigLoader::LoadConfig(long_path).alias.has_value());
+
+  const auto ctrl_path =
+      WriteFile(tmp_.path(), "ctrl.conf", "alias = \"node\\n1\"\n");
+  EXPECT_FALSE(ConfigLoader::LoadConfig(ctrl_path).alias.has_value());
+
+  const auto empty_path =
+      WriteFile(tmp_.path(), "empty.conf", "alias = \"   \"\n");
+  EXPECT_FALSE(ConfigLoader::LoadConfig(empty_path).alias.has_value());
+
+  const std::string max_len(utils::kMaxAliasLength, 'a');
+  const auto max_path =
+      WriteFile(tmp_.path(), "max.conf", "alias = \"  " + max_len + "  \"\n");
+  const auto max_loaded = ConfigLoader::LoadConfig(max_path);
+  ASSERT_TRUE(max_loaded.alias.has_value());
+  EXPECT_EQ(*max_loaded.alias, max_len);
+}
+
+TEST_F(ConfigResolutionTest, ParseAgentOptionsSupportsAlias) {
+  {
+    const char* argv[] = {"voltad", "--alias", "  lab-box  "};
+    auto opts = cli::ParseAgentOptions(3, argv);
+    ASSERT_TRUE(opts.has_value());
+    ASSERT_TRUE(opts->alias.has_value());
+    EXPECT_EQ(*opts->alias, "lab-box");
+  }
+  {
+    const char* argv[] = {"voltad", "--alias=lab-2"};
+    auto opts = cli::ParseAgentOptions(2, argv);
+    ASSERT_TRUE(opts.has_value());
+    ASSERT_TRUE(opts->alias.has_value());
+    EXPECT_EQ(*opts->alias, "lab-2");
+  }
+  {
+    const char* argv[] = {"voltad", "--alias=węzeł-2"};
+    EXPECT_FALSE(cli::ParseAgentOptions(2, argv).has_value());
+  }
+  {
+    const char* argv[] = {"voltad", "--alias="};
+    EXPECT_FALSE(cli::ParseAgentOptions(2, argv).has_value());
+  }
+  {
+    const char* argv[] = {"voltad", "--alias", "bad\nname"};
+    EXPECT_FALSE(cli::ParseAgentOptions(3, argv).has_value());
+  }
 }
 
 }  // namespace
