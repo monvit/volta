@@ -8,13 +8,14 @@ import (
 )
 
 type AgentInfo struct {
-	ID         string
-	Connected  bool
-	Hostname   string
-	AgentAlias string
-	UserAlias  *string
-	FirstSeen  time.Time
-	LastSeen   time.Time
+	ID           string
+	Connected    bool
+	Hostname     string
+	AgentAlias   string
+	UserAlias    *string
+	FirstSeen    time.Time
+	LastSeen     time.Time
+	aliasVersion uint64
 }
 
 func (a AgentInfo) EffectiveAlias() string {
@@ -59,11 +60,7 @@ func cloneInfo(info *AgentInfo, connected bool) AgentInfo {
 	}
 }
 
-func (r *AgentRegistry) Add(s *session.AgentSession, hostname, agentAlias string, seenAt time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.ensureMapsLocked()
-
+func (r *AgentRegistry) addLocked(s *session.AgentSession, hostname, agentAlias string, seenAt time.Time) uint64 {
 	now := seenAt.UTC()
 	r.sessions[s.ID] = s
 
@@ -71,7 +68,7 @@ func (r *AgentRegistry) Add(s *session.AgentSession, hostname, agentAlias string
 		existing.Hostname = hostname
 		existing.AgentAlias = agentAlias
 		existing.LastSeen = now
-		return
+		return existing.aliasVersion
 	}
 
 	r.known[s.ID] = &AgentInfo{
@@ -81,28 +78,73 @@ func (r *AgentRegistry) Add(s *session.AgentSession, hostname, agentAlias string
 		FirstSeen:  now,
 		LastSeen:   now,
 	}
+	return 0
 }
 
-func (r *AgentRegistry) SyncPersisted(id string, userAlias *string, firstSeen time.Time) {
+func (r *AgentRegistry) Add(s *session.AgentSession, hostname, agentAlias string, seenAt time.Time) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensureMapsLocked()
+
+	return r.addLocked(s, hostname, agentAlias, seenAt)
+}
+
+// TryAdd registers s only if no active session already exists for s.ID.
+func (r *AgentRegistry) TryAdd(s *session.AgentSession, hostname, agentAlias string, seenAt time.Time) (uint64, bool) {
+	if s == nil {
+		return 0, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensureMapsLocked()
+
+	if r.sessions[s.ID] != nil {
+		return 0, false
+	}
+	return r.addLocked(s, hostname, agentAlias, seenAt), true
+}
+
+// SyncPersisted applies persisted metadata fetched during Connect only if s is
+// still the active session. UserAlias is only updated if SetUserAlias has not
+// modified the agent's alias since expectedAliasVersion was observed.
+func (r *AgentRegistry) SyncPersisted(s *session.AgentSession, userAlias *string, firstSeen time.Time, expectedAliasVersion uint64) bool {
+	if s == nil {
+		return false
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	info, ok := r.known[id]
-	if !ok {
-		return
+	if r.sessions[s.ID] != s {
+		return false
 	}
-	info.UserAlias = cloneStringPtr(userAlias)
+	info, ok := r.known[s.ID]
+	if !ok {
+		return false
+	}
 	if !firstSeen.IsZero() {
 		info.FirstSeen = firstSeen.UTC()
 	}
+	if info.aliasVersion != expectedAliasVersion {
+		return false
+	}
+	info.UserAlias = cloneStringPtr(userAlias)
+	return true
 }
 
-func (r *AgentRegistry) Remove(id string) {
+// Remove unregisters s only if s is still the active session for s.ID.
+func (r *AgentRegistry) Remove(s *session.AgentSession) bool {
+	if s == nil {
+		return false
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	delete(r.sessions, id)
-	delete(r.known, id)
+	if r.sessions[s.ID] != s {
+		return false
+	}
+	delete(r.sessions, s.ID)
+	delete(r.known, s.ID)
+	return true
 }
 
 func (r *AgentRegistry) Get(id string) *session.AgentSession {
@@ -133,6 +175,7 @@ func (r *AgentRegistry) SetUserAlias(id string, userAlias *string) (AgentInfo, b
 		return AgentInfo{}, false
 	}
 	info.UserAlias = cloneStringPtr(userAlias)
+	info.aliasVersion++
 	_, connected := r.sessions[id]
 	return cloneInfo(info, connected), true
 }

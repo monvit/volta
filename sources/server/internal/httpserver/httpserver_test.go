@@ -181,8 +181,9 @@ func TestListAgentsReturnsHostnameAndAlias(t *testing.T) {
 	now := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
 	override := "db-override"
 
-	reg.Add(&session.AgentSession{ID: "agent-b"}, "host-b", "agent-name", now)
-	reg.SyncPersisted("agent-b", &override, now)
+	sessB := &session.AgentSession{ID: "agent-b"}
+	verB := reg.Add(sessB, "host-b", "agent-name", now)
+	reg.SyncPersisted(sessB, &override, now, verB)
 	reg.Add(&session.AgentSession{ID: "agent-a"}, "host-a", "from-config", now)
 
 	server := NewHTTPServer(reg, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)

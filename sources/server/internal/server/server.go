@@ -90,7 +90,11 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 
 	now := time.Now().UTC()
 	sess := session.New(info.id, stream)
-	s.registry.Add(sess, info.hostname, info.agentAlias, now)
+	aliasVer, added := s.registry.TryAdd(sess, info.hostname, info.agentAlias, now)
+	if !added {
+		return status.Errorf(codes.AlreadyExists, "agent with ID %v already exists", info.id)
+	}
+	defer s.registry.Remove(sess)
 
 	if s.store != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), agentDBTimeout)
@@ -99,11 +103,9 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 		if err != nil {
 			logger.Warn("(Connect) Failed to persist agent %v metadata: %v", info.id, err)
 		} else {
-			s.registry.SyncPersisted(info.id, rec.UserAlias, rec.FirstSeen)
+			s.registry.SyncPersisted(sess, rec.UserAlias, rec.FirstSeen, aliasVer)
 		}
 	}
-
-	defer s.registry.Remove(info.id)
 
 	err = sess.Run()
 	if err != nil {
