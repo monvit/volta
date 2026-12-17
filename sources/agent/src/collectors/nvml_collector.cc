@@ -12,32 +12,20 @@ namespace agent {
 namespace collectors {
 namespace {
 
-uint32_t ParsePciFunctionFromBusId(std::string_view bus_id) {
-  const auto dot = bus_id.rfind('.');
-  if (dot == std::string_view::npos || dot + 1 >= bus_id.size()) {
-    return 0;
+uint32_t ExtractPciFunction(const nvmlPciInfo_t& pci_info) {
+  std::string_view bus_id{pci_info.busId,
+                          strnlen(pci_info.busId, sizeof(pci_info.busId))};
+  if (bus_id.empty()) {
+    bus_id = {pci_info.busIdLegacy,
+              strnlen(pci_info.busIdLegacy, sizeof(pci_info.busIdLegacy))};
   }
+  const auto dot = bus_id.rfind('.');
+  if (dot == std::string_view::npos || dot + 1 >= bus_id.size()) return 0;
   uint32_t function = 0;
   const char* begin = bus_id.data() + dot + 1;
   const char* end = bus_id.data() + bus_id.size();
   const auto [ptr, ec] = std::from_chars(begin, end, function, 16);
-  if (ec != std::errc{} || ptr != end) {
-    return 0;
-  }
-  return function;
-}
-
-uint32_t ExtractPciFunction(const nvmlPciInfo_t& pci_info) {
-  const auto bus_len = strnlen(pci_info.busId, sizeof(pci_info.busId));
-  if (bus_len > 0) {
-    return ParsePciFunctionFromBusId({pci_info.busId, bus_len});
-  }
-  const auto legacy_len =
-      strnlen(pci_info.busIdLegacy, sizeof(pci_info.busIdLegacy));
-  if (legacy_len > 0) {
-    return ParsePciFunctionFromBusId({pci_info.busIdLegacy, legacy_len});
-  }
-  return 0;
+  return (ec == std::errc{} && ptr == end) ? function : 0;
 }
 
 }  // namespace
@@ -66,83 +54,63 @@ void NvmlCollector::Shutdown() {
 
 bool NvmlCollector::Start(const std::vector<MetricType>& metrics) {
   Shutdown();
-
   requested_metrics_ = metrics;
   if (requested_metrics_.empty()) return false;
 
-  const platform::NvmlApi* nvml = injected_nvml_;
-  bool owns_nvml = false;
-  if (nvml == nullptr) {
-    nvml = platform::TryLoadNvml();
-    owns_nvml = nvml != nullptr;
-  }
-  if (nvml == nullptr) {
-    if (logger_) {
-      logger_->Log(logging::LogLevel::WARNING_LEVEL, "Failed to load NVML: {}",
-                   platform::NvmlLoadError());
-    }
-    return false;
-  }
-
-  nvmlReturn_t result = nvml->Init();
-  if (result != NVML_SUCCESS) {
-    if (logger_) {
-      logger_->Log(logging::LogLevel::WARNING_LEVEL,
-                   "Failed to initialize NVML: {}", nvml->ErrorString(result));
-    }
-    if (owns_nvml) {
-      platform::UnloadNvml();
-    }
-    return false;
-  }
-
-  auto fail_after_init = [nvml, owns_nvml]() {
-    nvml->Shutdown();
-    if (owns_nvml) {
-      platform::UnloadNvml();
-    }
+  auto log = [&]<typename... Args>(logging::LogLevel level,
+                                   std::format_string<Args...> fmt,
+                                   Args&&... args) {
+    if (logger_) logger_->Log(level, fmt, std::forward<Args>(args)...);
+  };
+  auto fail = [&]() {
+    Shutdown();
     return false;
   };
 
+  nvml_ = injected_nvml_ ? injected_nvml_ : platform::TryLoadNvml();
+  owns_nvml_ = injected_nvml_ == nullptr && nvml_ != nullptr;
+  if (nvml_ == nullptr) {
+    log(logging::LogLevel::WARNING_LEVEL, "Failed to load NVML: {}",
+        platform::NvmlLoadError());
+    return false;
+  }
+
+  if (nvmlReturn_t r = nvml_->Init(); r != NVML_SUCCESS) {
+    log(logging::LogLevel::WARNING_LEVEL, "Failed to initialize NVML: {}",
+        nvml_->ErrorString(r));
+    return fail();
+  }
+  initialized_ = true;
+
   unsigned int device_count = 0;
-  result = nvml->DeviceGetCount(&device_count);
-  if (result != NVML_SUCCESS) {
-    if (logger_) {
-      logger_->Log(logging::LogLevel::WARNING_LEVEL,
-                   "Failed to get NVML device count: {}",
-                   nvml->ErrorString(result));
-    }
-    return fail_after_init();
+  if (nvmlReturn_t r = nvml_->DeviceGetCount(&device_count);
+      r != NVML_SUCCESS) {
+    log(logging::LogLevel::WARNING_LEVEL, "Failed to get NVML device count: {}",
+        nvml_->ErrorString(r));
+    return fail();
   }
   if (device_count == 0) {
-    if (logger_) {
-      logger_->Log(logging::LogLevel::DEBUG_LEVEL,
-                   "No NVIDIA devices found; disabling NVML collector");
-    }
-    return fail_after_init();
+    log(logging::LogLevel::DEBUG_LEVEL,
+        "No NVIDIA devices found; disabling NVML collector");
+    return fail();
   }
 
   devices_.reserve(device_count);
   for (unsigned int i = 0; i < device_count; ++i) {
     nvmlDevice_t handle = nullptr;
-    result = nvml->DeviceGetHandleByIndex(i, &handle);
-    if (result != NVML_SUCCESS) {
-      if (logger_) {
-        logger_->Log(logging::LogLevel::WARNING_LEVEL,
-                     "Failed to get NVML device handle for GPU {}: {}", i,
-                     nvml->ErrorString(result));
-      }
+    if (nvmlReturn_t r = nvml_->DeviceGetHandleByIndex(i, &handle);
+        r != NVML_SUCCESS) {
+      log(logging::LogLevel::WARNING_LEVEL,
+          "Failed to get NVML device handle for GPU {}: {}", i,
+          nvml_->ErrorString(r));
       continue;
     }
 
     nvmlPciInfo_t pci_info{};
-    result = nvml->DeviceGetPciInfo(handle, &pci_info);
-    if (result != NVML_SUCCESS) {
-      if (logger_) {
-        logger_->Log(logging::LogLevel::WARNING_LEVEL,
-                     "Failed to get PCI info for GPU {}: {}", i,
-                     nvml->ErrorString(result));
-      }
+    if (nvmlReturn_t r = nvml_->DeviceGetPciInfo(handle, &pci_info);
+        r != NVML_SUCCESS) {
+      log(logging::LogLevel::WARNING_LEVEL,
+          "Failed to get PCI info for GPU {}: {}", i, nvml_->ErrorString(r));
       continue;
     }
 
@@ -152,31 +120,17 @@ bool NvmlCollector::Start(const std::vector<MetricType>& metrics) {
     gpu_id.set_pci_device(pci_info.device);
     gpu_id.set_pci_function(ExtractPciFunction(pci_info));
 
-    devices_.push_back(GpuDevice{
-        .handle = handle,
-        .id = std::move(gpu_id),
-        .index = i,
-    });
+    devices_.push_back(GpuDevice{.handle = handle, .id = std::move(gpu_id)});
   }
 
   if (devices_.empty()) {
-    if (logger_) {
-      logger_->Log(logging::LogLevel::WARNING_LEVEL,
-                   "Failed to initialize any of {} detected NVIDIA GPU(s)",
-                   device_count);
-    }
-    return fail_after_init();
+    log(logging::LogLevel::WARNING_LEVEL,
+        "Failed to initialize any of {} detected NVIDIA GPU(s)", device_count);
+    return fail();
   }
 
-  if (logger_) {
-    logger_->Log(logging::LogLevel::INFO_LEVEL,
-                 "Initialized NVML collector for {} NVIDIA GPU(s)",
-                 devices_.size());
-  }
-
-  nvml_ = nvml;
-  owns_nvml_ = owns_nvml;
-  initialized_ = true;
+  log(logging::LogLevel::INFO_LEVEL,
+      "Initialized NVML collector for {} NVIDIA GPU(s)", devices_.size());
   return true;
 }
 
@@ -200,12 +154,10 @@ void NvmlCollector::Collect(std::vector<Metric>& metrics) {
 
   for (const auto& device : devices_) {
     const std::optional<DeviceId> dev_id = device.id;
-    nvmlReturn_t result;
 
     if (want_power) {
       unsigned int power_mw = 0;
-      result = nvml.DeviceGetPowerUsage(device.handle, &power_mw);
-      if (result == NVML_SUCCESS) {
+      if (nvml.DeviceGetPowerUsage(device.handle, &power_mw) == NVML_SUCCESS) {
         metrics.push_back({MetricType::METRIC_TYPE_GPU_POWER, dev_id,
                            static_cast<double>(power_mw) / 1000.0, now});
       }
@@ -213,34 +165,32 @@ void NvmlCollector::Collect(std::vector<Metric>& metrics) {
 
     if (want_temp) {
       unsigned int temp_c = 0;
-      result = nvml.DeviceGetTemperature(device.handle, NVML_TEMPERATURE_GPU,
-                                         &temp_c);
-      if (result == NVML_SUCCESS) {
+      if (nvml.DeviceGetTemperature(device.handle, NVML_TEMPERATURE_GPU,
+                                    &temp_c) == NVML_SUCCESS) {
         metrics.push_back({MetricType::METRIC_TYPE_GPU_TEMPERATURE, dev_id,
                            static_cast<double>(temp_c), now});
       }
     }
 
     if (want_util || want_mem_util) {
-      nvmlUtilization_t utilization{};
-      result = nvml.DeviceGetUtilizationRates(device.handle, &utilization);
-      if (result == NVML_SUCCESS) {
+      nvmlUtilization_t util{};
+      if (nvml.DeviceGetUtilizationRates(device.handle, &util) ==
+          NVML_SUCCESS) {
         if (want_util) {
           metrics.push_back({MetricType::METRIC_TYPE_GPU_UTILIZATION, dev_id,
-                             static_cast<double>(utilization.gpu), now});
+                             static_cast<double>(util.gpu), now});
         }
         if (want_mem_util) {
           metrics.push_back(
               {MetricType::METRIC_TYPE_GPU_SHARED_MEMORY_UTILIZATION, dev_id,
-               static_cast<double>(utilization.memory), now});
+               static_cast<double>(util.memory), now});
         }
       }
     }
 
     if (want_vram) {
       nvmlMemory_t memory{};
-      result = nvml.DeviceGetMemoryInfo(device.handle, &memory);
-      if (result == NVML_SUCCESS) {
+      if (nvml.DeviceGetMemoryInfo(device.handle, &memory) == NVML_SUCCESS) {
         metrics.push_back({MetricType::METRIC_TYPE_GPU_VRAM_USED, dev_id,
                            static_cast<double>(memory.used), now});
       }
