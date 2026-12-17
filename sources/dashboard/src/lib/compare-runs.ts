@@ -104,6 +104,7 @@ export interface ComparePayload {
   from: string;
   to: string;
   metric_types: number[];
+  device_id?: string;
   bucket_seconds: number;
   sigma: number;
   min_points: number;
@@ -114,6 +115,32 @@ export interface ComparePayload {
   pairs: [string, string][];
 }
 
+export interface DevicePointGroup {
+  deviceId: string;
+  points: { tMs: number; value: number }[];
+}
+
+/** Split historical metric points by device_id so multi-GPU/multi-device points never collide on one line. */
+export function groupMetricPointsByDevice(
+  points: readonly { ts: string; value: number; device_id?: string | null }[],
+): DevicePointGroup[] {
+  const byDevice = new Map<string, { tMs: number; value: number }[]>();
+  for (const p of points) {
+    const tMs = Date.parse(p.ts);
+    if (!Number.isFinite(tMs) || !Number.isFinite(p.value)) continue;
+    const deviceId = (p.device_id ?? "").trim() || "system";
+    const list = byDevice.get(deviceId) ?? [];
+    list.push({ tMs, value: p.value });
+    byDevice.set(deviceId, list);
+  }
+  return [...byDevice.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([deviceId, pts]) => ({
+      deviceId,
+      points: pts.sort((a, b) => a.tMs - b.tMs),
+    }));
+}
+
 export function buildComparePayload(
   fromMs: number,
   toMs: number,
@@ -121,11 +148,13 @@ export function buildComparePayload(
   sigma: number,
   edsK?: number,
   energyBaselines?: Record<string, EnergyBaselineRef>,
+  deviceId?: string,
 ): ComparePayload {
   return {
     from: new Date(fromMs).toISOString(),
     to: new Date(toMs).toISOString(),
     metric_types: [metricType],
+    device_id: deviceId || undefined,
     bucket_seconds: 60,
     sigma,
     min_points: 8,
@@ -150,15 +179,17 @@ export function comparisonPayload(
   role: "baseline" | "comparison",
   edsK?: number,
   baselines?: Record<string, EnergyBaselineRef>,
+  deviceId?: string,
 ): ComparePayload {
-  if (role === "baseline") return buildComparePayload(fromMs, toMs, metricType, sigma, edsK);
   const hasBaselines = baselines != null && Object.keys(baselines).length > 0;
+  const carryEds = role === "baseline" || hasBaselines;
   return buildComparePayload(
     fromMs,
     toMs,
     metricType,
     sigma,
-    hasBaselines ? edsK : undefined,
-    hasBaselines ? baselines : undefined,
+    carryEds ? edsK : undefined,
+    role === "comparison" && hasBaselines ? baselines : undefined,
+    deviceId,
   );
 }

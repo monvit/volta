@@ -181,6 +181,8 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 		metricType = &mt
 	}
 
+	deviceID := optionalTrimmed(r.URL.Query().Get("device_id"))
+
 	limit := 1000
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		v, err := strconv.Atoi(raw)
@@ -194,6 +196,7 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 	points, err := s.store.Query(r.Context(), dbstore.QueryOptions{
 		AgentID:    agentID,
 		MetricType: metricType,
+		DeviceID:   deviceID,
 		From:       from,
 		To:         to,
 		Limit:      limit,
@@ -211,6 +214,7 @@ type analyzeRequest struct {
 	From            string                             `json:"from"`
 	To              string                             `json:"to"`
 	MetricTypes     []int16                            `json:"metric_types"`
+	DeviceID        string                             `json:"device_id"`
 	BucketSeconds   int                                `json:"bucket_seconds"`
 	Sigma           float64                            `json:"sigma"`
 	MinPoints       int                                `json:"min_points"`
@@ -328,10 +332,13 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 		}
 	}
 
+	filterDeviceID := optionalTrimmed(payload.DeviceID)
+
 	limit := s.analyzer.MaxRows()
 	points, err := s.store.Query(r.Context(), dbstore.QueryOptions{
 		AgentID:     chi.URLParam(r, "id"),
 		MetricTypes: payload.MetricTypes,
+		DeviceID:    filterDeviceID,
 		Series:      series,
 		From:        from,
 		To:          to,
@@ -358,6 +365,9 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 		deviceID := "system"
 		if point.DeviceID != nil && *point.DeviceID != "" {
 			deviceID = *point.DeviceID
+		}
+		if filterDeviceID != nil && len(series) == 0 && deviceID != *filterDeviceID {
+			continue
 		}
 		rows = append(rows, analysis.Point{
 			MetricType:  name,
@@ -486,6 +496,13 @@ func readBody(r *http.Request) []byte {
 	defer r.Body.Close()
 	data, _ := io.ReadAll(r.Body)
 	return data
+}
+
+func optionalTrimmed(s string) *string {
+	if trimmed := strings.TrimSpace(s); trimmed != "" {
+		return &trimmed
+	}
+	return nil
 }
 
 func analysisSeries(pairs [][2]string) ([]dbstore.SeriesFilter, error) {

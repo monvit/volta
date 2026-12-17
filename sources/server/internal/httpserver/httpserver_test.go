@@ -139,3 +139,54 @@ func TestHandleAnalyzeRequiresDatabaseAndAnalysis(t *testing.T) {
 		t.Fatalf("got status %d, want 503", response.Code)
 	}
 }
+
+func TestHandleAgentMetricsForwardsDeviceID(t *testing.T) {
+	store := &testMetricStore{}
+	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
+	server.store = store
+
+	req := httptest.NewRequest(http.MethodGet, "/api/agents/agent-1/metrics?metric_type=200&device_id=gpu:0000:02:00.0&limit=500", nil)
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, req)
+
+	if res.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", res.Code, res.Body)
+	}
+	if store.query.DeviceID == nil || *store.query.DeviceID != "gpu:0000:02:00.0" {
+		t.Fatalf("unexpected device_id query: %+v", store.query.DeviceID)
+	}
+}
+
+func TestAnalysisFiltersByDeviceID(t *testing.T) {
+	var received analysis.Request
+	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"source":"database"}`))
+	}))
+	defer sidecar.Close()
+
+	gpu0 := "gpu:0000:01:00.0"
+	gpu1 := "gpu:0000:02:00.0"
+	store := &testMetricStore{points: []dbstore.Point{
+		{TS: time.Unix(1, 0), MetricType: int16(pbt.MetricType_METRIC_TYPE_GPU_POWER), DeviceID: &gpu0, Value: 150},
+		{TS: time.Unix(2, 0), MetricType: int16(pbt.MetricType_METRIC_TYPE_GPU_POWER), DeviceID: &gpu1, Value: 220},
+	}}
+	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(true, sidecar.URL, time.Second, 100), nil)
+	server.store = store
+
+	req := httptest.NewRequest(http.MethodPost, "/api/agents/agent-1/analyze", strings.NewReader(`{"metric_types":[200],"device_id":"gpu:0000:02:00.0"}`))
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, req)
+
+	if res.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", res.Code, res.Body)
+	}
+	if store.query.DeviceID == nil || *store.query.DeviceID != gpu1 {
+		t.Fatalf("unexpected device_id in query: %+v", store.query.DeviceID)
+	}
+	if len(received.Points) != 1 || received.Points[0].DeviceID != gpu1 || received.Points[0].Value != 220 {
+		t.Fatalf("unexpected forwarded points: %+v", received.Points)
+	}
+}
