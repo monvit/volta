@@ -4,7 +4,12 @@ import { updateAgentAlias, type Agent } from "@/api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { agentDisplayName, agentHasFriendlyName, agentTooltip } from "@/lib/agents";
+import {
+  agentDisplayName,
+  agentHasFriendlyName,
+  agentTooltip,
+  isAgentOffline,
+} from "@/lib/agents";
 import { cn } from "@/lib/utils";
 import { useAgentActions } from "@/stores/agent-store";
 import { useBaseUrl } from "@/stores/connection-store";
@@ -12,6 +17,7 @@ import { useBaseUrl } from "@/stores/connection-store";
 function AgentAliasEditor({ agent }: { agent: Agent }) {
   const baseUrl = useBaseUrl();
   const { upsertAgent } = useAgentActions();
+  const offline = isAgentOffline(agent);
   const abortRef = useRef<AbortController | null>(null);
 
   const [editing, setEditing] = useState(false);
@@ -123,6 +129,11 @@ function AgentAliasEditor({ agent }: { agent: Agent }) {
       >
         {agentDisplayName(agent)}
       </Badge>
+      {offline && (
+        <Badge variant="secondary" className="shrink-0 text-[10px] text-muted-foreground">
+          Offline
+        </Badge>
+      )}
       <Button
         type="button"
         variant="ghost"

@@ -40,6 +40,14 @@ func (s *testMetricStore) Query(_ context.Context, query dbstore.QueryOptions) (
 	return s.points, nil
 }
 
+func (s *testMetricStore) ListAgents(_ context.Context) ([]dbstore.AgentRecord, error) {
+	out := make([]dbstore.AgentRecord, 0, len(s.agents))
+	for _, rec := range s.agents {
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
 func (s *testMetricStore) UpsertAgent(_ context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error) {
 	if s.agents == nil {
 		s.agents = make(map[string]dbstore.AgentRecord)
@@ -228,18 +236,33 @@ func TestAnalysisFiltersByDeviceID(t *testing.T) {
 	}
 }
 
-func TestListAgentsReturnsHostnameAndAlias(t *testing.T) {
+func TestListAgentsMergesConnectedAndOfflineFromDB(t *testing.T) {
 	reg := &registry.AgentRegistry{}
+	tOnline := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	tOffline := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
 	override := "db-override"
+
+	reg.Add(&session.AgentSession{ID: "agent-online", Hostname: "host-online", AgentAlias: "agent-name"})
+
 	store := &testMetricStore{
 		agents: map[string]dbstore.AgentRecord{
-			"agent-b": {ID: "agent-b", Hostname: "host-b", AgentAlias: "agent-name", UserAlias: &override},
-			"agent-a": {ID: "agent-a", Hostname: "host-a", AgentAlias: "from-config"},
+			"agent-online": {
+				ID:         "agent-online",
+				Hostname:   "host-online",
+				AgentAlias: "agent-name",
+				UserAlias:  &override,
+				FirstSeen:  tOnline,
+				LastSeen:   tOnline,
+			},
+			"agent-offline": {
+				ID:         "agent-offline",
+				Hostname:   "host-offline",
+				AgentAlias: "offline-box",
+				FirstSeen:  tOffline,
+				LastSeen:   tOffline,
+			},
 		},
 	}
-
-	reg.Add(&session.AgentSession{ID: "agent-b", Hostname: "host-b", AgentAlias: "agent-name"})
-	reg.Add(&session.AgentSession{ID: "agent-a", Hostname: "host-a", AgentAlias: "from-config"})
 
 	server := NewHTTPServer(reg, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
 	server.store = store
@@ -257,11 +280,14 @@ func TestListAgentsReturnsHostnameAndAlias(t *testing.T) {
 	if len(list.Agents) != 2 {
 		t.Fatalf("expected 2 agents, got %d", len(list.Agents))
 	}
-	if list.Agents[0].Id != "agent-a" || list.Agents[0].Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED || list.Agents[0].Alias != "from-config" || list.Agents[0].Hostname != "host-a" {
+	if list.Agents[0].Id != "agent-online" || list.Agents[0].Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED || list.Agents[0].Alias != "db-override" || list.Agents[0].Hostname != "host-online" {
 		t.Errorf("unexpected first agent: %+v", list.Agents[0])
 	}
-	if list.Agents[1].Id != "agent-b" || list.Agents[1].Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED || list.Agents[1].Alias != "db-override" || list.Agents[1].Hostname != "host-b" {
+	if list.Agents[1].Id != "agent-offline" || list.Agents[1].Status != pbt.AgentStatus_AGENT_STATUS_DISCONNECTED || list.Agents[1].Alias != "offline-box" || list.Agents[1].Hostname != "host-offline" {
 		t.Errorf("unexpected second agent: %+v", list.Agents[1])
+	}
+	if list.Agents[1].LastSeen == nil || !list.Agents[1].LastSeen.AsTime().Equal(tOffline) {
+		t.Errorf("expected offline last_seen %v, got %v", tOffline, list.Agents[1].LastSeen)
 	}
 }
 
@@ -343,5 +369,28 @@ func TestPatchAgentAliasOfflineStatusAndValidation(t *testing.T) {
 	server.ServeHTTP(res, httptest.NewRequest(http.MethodPatch, "/api/agents/agent-1", strings.NewReader(`{"alias":"foo"}`)))
 	if res.Code != http.StatusServiceUnavailable {
 		t.Errorf("db disabled: got %d, want 503", res.Code)
+	}
+}
+
+func TestAgentMetricsPerSeriesLimitQueryParam(t *testing.T) {
+	store := &testMetricStore{}
+	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
+	server.store = store
+
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/agent-1/metrics?per_series_limit=60&newest=true", nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", res.Code, res.Body.String())
+	}
+	if store.query.PerSeriesLimit != 60 || store.query.Limit != 0 || !store.query.Newest {
+		t.Errorf("unexpected query opts: %+v", store.query)
+	}
+
+	for _, bad := range []string{"0", "-5", "abc", "501"} {
+		badRes := httptest.NewRecorder()
+		server.ServeHTTP(badRes, httptest.NewRequest(http.MethodGet, "/api/agents/agent-1/metrics?per_series_limit="+bad, nil))
+		if badRes.Code != http.StatusBadRequest {
+			t.Errorf("per_series_limit=%s: expected 400, got %d", bad, badRes.Code)
+		}
 	}
 }

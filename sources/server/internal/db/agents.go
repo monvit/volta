@@ -89,6 +89,48 @@ func (s *Store) GetAgentsByIDs(ctx context.Context, ids []string) (map[string]Ag
 	return out, rows.Err()
 }
 
+func (s *Store) TouchAgentLastSeen(ctx context.Context, id string, seenAt time.Time) error {
+	if _, err := uuid.Parse(id); err != nil {
+		return fmt.Errorf("db: invalid agent id %q: %w", id, err)
+	}
+
+	_, err := s.pool.Exec(
+		ctx,
+		`UPDATE agents SET last_seen = $2 WHERE id = $1`,
+		id, seenAt.UTC(),
+	)
+	if err != nil {
+		return fmt.Errorf("db: touch agent last_seen %s: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Store) ListAgents(ctx context.Context) ([]AgentRecord, error) {
+	rows, err := s.pool.Query(
+		ctx,
+		`SELECT id::text, hostname, agent_alias, user_alias, first_seen, last_seen
+		 FROM agents
+		 ORDER BY last_seen DESC, id ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("db: list agents: %w", err)
+	}
+	defer rows.Close()
+
+	var out []AgentRecord
+	for rows.Next() {
+		var rec AgentRecord
+		if err := rows.Scan(&rec.ID, &rec.Hostname, &rec.AgentAlias, &rec.UserAlias, &rec.FirstSeen, &rec.LastSeen); err != nil {
+			return nil, fmt.Errorf("db: scan agent: %w", err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("db: iterate agents: %w", err)
+	}
+	return out, nil
+}
+
 func (s *Store) SetAgentUserAlias(ctx context.Context, id string, userAlias *string) (AgentRecord, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return AgentRecord{}, ErrAgentNotFound

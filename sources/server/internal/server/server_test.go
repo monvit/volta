@@ -46,6 +46,7 @@ func (f *fakeConnectStream) Recv() (*pbt.ControlMessage, error) {
 
 type fakeAgentStore struct {
 	upserted []dbstore.AgentRecord
+	touched  []string
 	onUpsert func(ctx context.Context, id string)
 }
 
@@ -58,6 +59,11 @@ func (f *fakeAgentStore) UpsertAgent(ctx context.Context, id, hostname, agentAli
 	rec := dbstore.AgentRecord{ID: id, Hostname: hostname, AgentAlias: agentAlias, FirstSeen: seenAt, LastSeen: seenAt}
 	f.upserted = append(f.upserted, rec)
 	return rec, nil
+}
+
+func (f *fakeAgentStore) TouchAgentLastSeen(_ context.Context, id string, _ time.Time) error {
+	f.touched = append(f.touched, id)
+	return nil
 }
 
 func TestConnectExtractsAgentHelloAndPersistsBeforeActivate(t *testing.T) {
@@ -103,6 +109,9 @@ func TestConnectExtractsAgentHelloAndPersistsBeforeActivate(t *testing.T) {
 	}
 	if len(store.upserted) != 1 || store.upserted[0].Hostname != "worker-gpu-01" || store.upserted[0].AgentAlias != "lab-1" {
 		t.Fatalf("unexpected upserted record: %+v", store.upserted)
+	}
+	if len(store.touched) != 1 || store.touched[0] != id {
+		t.Fatalf("expected TouchAgentLastSeen on disconnect, got %v", store.touched)
 	}
 	if reg.Get(id) != nil {
 		t.Errorf("expected agent removed from registry after disconnect")

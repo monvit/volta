@@ -7,7 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { agentHasFriendlyName, disambiguatedAgentLabels } from "@/lib/agents";
+import { agentHasFriendlyName, disambiguatedAgentLabels, isAgentOffline } from "@/lib/agents";
 import { cn } from "@/lib/utils";
 
 interface AgentSelectProps {
@@ -25,7 +25,10 @@ export function AgentSelect({ id, agents, value, labels, onValueChange }: AgentS
   );
   const selectedAgent = agents.find((a) => a.id === value) ?? null;
 
-  const formatLabel = (agent: Agent) => computedLabels.get(agent.id) ?? agent.id;
+  const formatLabel = (agent: Agent) => {
+    const label = computedLabels.get(agent.id) ?? agent.id;
+    return isAgentOffline(agent) ? `${label} (offline)` : label;
+  };
 
   return (
     <Select

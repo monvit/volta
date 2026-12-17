@@ -18,6 +18,7 @@ import { Separator } from "@/components/ui/separator";
 import { AgentAliasControl } from "@/features/agents/agent-alias-control";
 import { AgentSelector } from "@/features/agents/agent-selector";
 import { useMetricStream } from "@/features/metrics/use-metric-stream";
+import { isAgentOffline } from "@/lib/agents";
 import { cn } from "@/lib/utils";
 import { useAgentActions, useSelectedAgent } from "@/stores/agent-store";
 import { useBaseUrl, useConnectionActions } from "@/stores/connection-store";
@@ -54,8 +55,13 @@ function Sidebar({ mobile = false, onClose }: { mobile?: boolean; onClose?: () =
   const baseUrl = useBaseUrl();
   const { disconnect } = useConnectionActions();
   const { setAgents } = useAgentActions();
+  const selectedAgent = useSelectedAgent();
   const streamStatus = useStreamStatus();
   const [refreshing, setRefreshing] = useState(false);
+
+  const selectedOffline = isAgentOffline(selectedAgent);
+  const statusTone: StatusTone = selectedOffline ? "offline" : STREAM_TONE[streamStatus];
+  const statusLabel = selectedOffline ? "Offline" : STREAM_LABEL[streamStatus];
 
   const refreshAgents = async () => {
     if (refreshing) return;
@@ -161,8 +167,8 @@ function Sidebar({ mobile = false, onClose }: { mobile?: boolean; onClose?: () =
       <Separator />
       <div className={cn("flex shrink-0 flex-col gap-2 p-3", collapsed && "items-center")}>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <StatusDot tone={STREAM_TONE[streamStatus]} pulse={streamStatus === "open"} />
-          {!collapsed && <span>{STREAM_LABEL[streamStatus]}</span>}
+          <StatusDot tone={statusTone} pulse={!selectedOffline && streamStatus === "open"} />
+          {!collapsed && <span>{statusLabel}</span>}
         </div>
         {!collapsed && (
           <>
@@ -195,6 +201,9 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
 
   useMetricStream();
 
+  const selectedOffline = isAgentOffline(selectedAgent);
+  const pageTitle = view === "dashboard" && selectedOffline ? "Agent History" : VIEW_TITLE[view];
+
   useEffect(() => {
     setMobileOpen(false);
   }, [view]);
@@ -223,15 +232,13 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
             >
               <ListIcon className="size-5" />
             </Drawer.Trigger>
-            <h1 className="min-w-0 truncate font-heading text-sm font-medium">
-              {VIEW_TITLE[view]}
-            </h1>
+            <h1 className="min-w-0 truncate font-heading text-sm font-medium">{pageTitle}</h1>
             {selectedAgent && (
               <div className="min-w-0 shrink overflow-hidden">
                 <AgentAliasControl agent={selectedAgent} />
               </div>
             )}
-            {reconnecting && (
+            {reconnecting && !selectedOffline && (
               <span className="flex shrink-0 items-center gap-1.5 text-xs text-amber-400 sm:min-w-0 sm:shrink">
                 <ArrowsClockwiseIcon className="size-3.5 shrink-0 animate-spin" />
                 <span className="hidden truncate sm:inline">Connection lost - retrying…</span>

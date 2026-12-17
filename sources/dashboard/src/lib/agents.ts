@@ -1,8 +1,28 @@
+const AGENT_STATUS_CONNECTED = 1;
+const AGENT_STATUS_STREAMING = 3;
+
+export interface AgentTimestampLike {
+  seconds: bigint | number | string;
+  nanos?: number;
+}
+
 export interface AgentLike {
   id: string;
   status: number;
   hostname?: string;
   alias?: string;
+  lastSeen?: AgentTimestampLike;
+}
+
+export function isAgentOnline(agent: Pick<AgentLike, "status"> | null | undefined): boolean {
+  return (
+    agent != null &&
+    (agent.status === AGENT_STATUS_CONNECTED || agent.status === AGENT_STATUS_STREAMING)
+  );
+}
+
+export function isAgentOffline(agent: Pick<AgentLike, "status"> | null | undefined): boolean {
+  return agent != null && !isAgentOnline(agent);
 }
 
 export function agentDisplayName(agent: Pick<AgentLike, "id" | "alias" | "hostname">): string {
@@ -17,13 +37,49 @@ export function agentShortId(id: string): string {
   return id.length > 8 ? id.slice(0, 8) : id;
 }
 
-export function agentTooltip(agent: Pick<AgentLike, "id" | "alias" | "hostname">): string {
+export function agentLastSeenMs(
+  agent: Pick<AgentLike, "lastSeen"> | null | undefined,
+): number | null {
+  const ts = agent?.lastSeen;
+  if (!ts) return null;
+  const seconds = Number(ts.seconds);
+  const nanos = ts.nanos ?? 0;
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  const ms = seconds * 1000 + Math.floor(nanos / 1_000_000);
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
+export function formatLastSeen(ms: number | null, nowMs = Date.now()): string | null {
+  if (ms == null || !Number.isFinite(ms)) return null;
+  const diffMs = Math.max(0, nowMs - ms);
+  const sec = Math.floor(diffMs / 1000);
+  if (sec < 60) return "just now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hours = Math.floor(min / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(ms).toLocaleDateString();
+}
+
+export function agentTooltip(agent: AgentLike): string {
   const lines: string[] = [];
   const alias = agent.alias?.trim();
   const hostname = agent.hostname?.trim();
   if (alias) lines.push(`Alias: ${alias}`);
   if (hostname) lines.push(`Hostname: ${hostname}`);
   lines.push(`ID: ${agent.id}`);
+  if (isAgentOnline(agent)) {
+    lines.push("Status: Online");
+  } else {
+    const lastSeen = agentLastSeenMs(agent);
+    lines.push(
+      lastSeen != null
+        ? `Status: Offline (last seen ${new Date(lastSeen).toLocaleString()})`
+        : "Status: Offline",
+    );
+  }
   return lines.join("\n");
 }
 
@@ -63,4 +119,31 @@ export function disambiguatedAgentLabels(
     );
   }
   return out;
+}
+
+const OFFLINE_ANCHOR_PAD_MS = 60_000;
+
+/**
+ * Anchors a history window's end timestamp. For offline agents with a recorded
+ * `lastSeen`, returns a point shortly after `lastSeen` (clamped to `nowMs`) so
+ * the user immediately sees stored samples instead of an empty recent window.
+ */
+export function historyAnchorMs(
+  offline: boolean,
+  lastSeenMs: number | null,
+  nowMs = Date.now(),
+): number {
+  if (offline && lastSeenMs != null && lastSeenMs < nowMs) {
+    return Math.min(nowMs, lastSeenMs + OFFLINE_ANCHOR_PAD_MS);
+  }
+  return nowMs;
+}
+
+export function defaultHistoryRangeForAgent(
+  agent: Pick<AgentLike, "status" | "lastSeen"> | null | undefined,
+  durationMs: number,
+  nowMs = Date.now(),
+): { from: number; to: number } {
+  const to = historyAnchorMs(isAgentOffline(agent), agentLastSeenMs(agent), nowMs);
+  return { from: to - durationMs, to };
 }

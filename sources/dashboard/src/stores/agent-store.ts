@@ -1,8 +1,9 @@
 import { create } from "zustand";
 import type { Agent } from "@/api/client";
+import { isAgentOnline } from "@/lib/agents";
 
 interface AgentActions {
-  /** Replaces the agent list, keeping the current selection if still present, else picking the first. */
+  /** Replaces the agent list, keeping the current selection if still present, else preferring the first online agent. */
   setAgents: (agents: Agent[]) => void;
   /** Updates a single agent in place (e.g. after renaming its alias). */
   upsertAgent: (agent: Agent) => void;
@@ -22,7 +23,8 @@ const useAgentStore = create<AgentState>((set, get) => ({
     setAgents: (agents) => {
       const current = get().selectedAgentId;
       const keep = current !== null && agents.some((a) => a.id === current);
-      set({ agents, selectedAgentId: keep ? current : (agents[0]?.id ?? null) });
+      const fallback = agents.find(isAgentOnline)?.id ?? agents[0]?.id ?? null;
+      set({ agents, selectedAgentId: keep ? current : fallback });
     },
     upsertAgent: (agent) => {
       set((state) => ({

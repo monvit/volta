@@ -273,15 +273,16 @@ type SeriesFilter struct {
 }
 
 type QueryOptions struct {
-	AgentID     string
-	MetricType  *int16
-	MetricTypes []int16
-	DeviceID    *string
-	Series      []SeriesFilter
-	From        time.Time
-	To          time.Time
-	Limit       int
-	Newest      bool
+	AgentID        string
+	MetricType     *int16
+	MetricTypes    []int16
+	DeviceID       *string
+	Series         []SeriesFilter
+	From           time.Time
+	To             time.Time
+	Limit          int
+	Newest         bool
+	PerSeriesLimit int
 }
 
 func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
@@ -315,13 +316,59 @@ func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
 }
 
 func buildMetricsQuery(o QueryOptions) (string, []any) {
-	const systemDeviceClause = "(device_id IS NULL OR device_id = '' OR device_id = 'system')"
+	if o.PerSeriesLimit > 0 {
+		return buildPerSeriesMetricsQuery(o)
+	}
 
 	q := `SELECT ts, agent_id, metric_type, device_id, value
 		FROM metrics
 		WHERE agent_id = $1 AND ts >= $2 AND ts <= $3`
 	args := []any{o.AgentID, o.From, o.To}
+	q, args = appendMetricFilters(q, args, o)
 
+	order := "ASC"
+	if o.Newest {
+		order = "DESC"
+	}
+	q += fmt.Sprintf(" ORDER BY ts %s LIMIT %d", order, o.Limit)
+	return q, args
+}
+
+// buildPerSeriesMetricsQuery returns the newest PerSeriesLimit raw samples of
+// every (metric_type, device_id) series in the window. The inner LIMIT stops
+// on the (agent_id, metric_type, device_id, ts) index instead of averaging
+// the whole range.
+func buildPerSeriesMetricsQuery(o QueryOptions) (string, []any) {
+	args := []any{o.AgentID, o.From, o.To}
+	seriesFilter, args := appendMetricFilters("", args, o)
+	args = append(args, o.PerSeriesLimit)
+	perSeriesArg := len(args)
+
+	order := "ASC"
+	if o.Newest {
+		order = "DESC"
+	}
+	q := fmt.Sprintf(`SELECT m.ts, m.agent_id, m.metric_type, m.device_id, m.value
+		FROM (
+			SELECT DISTINCT metric_type, device_id
+			FROM metrics
+			WHERE agent_id = $1 AND ts >= $2 AND ts <= $3%s
+		) s
+		CROSS JOIN LATERAL (
+			SELECT ts, agent_id, metric_type, device_id, value
+			FROM metrics
+			WHERE agent_id = $1
+				AND metric_type = s.metric_type
+				AND device_id IS NOT DISTINCT FROM s.device_id
+				AND ts >= $2 AND ts <= $3
+			ORDER BY ts DESC
+			LIMIT $%d
+		) m
+		ORDER BY m.ts %s LIMIT %d`, seriesFilter, perSeriesArg, order, o.Limit)
+	return q, args
+}
+
+func appendMetricFilters(q string, args []any, o QueryOptions) (string, []any) {
 	switch {
 	case len(o.Series) > 0:
 		parts := make([]string, 0, len(o.Series))
@@ -352,11 +399,7 @@ func buildMetricsQuery(o QueryOptions) (string, []any) {
 			args = append(args, *o.DeviceID)
 		}
 	}
-
-	order := "ASC"
-	if o.Newest {
-		order = "DESC"
-	}
-	q += fmt.Sprintf(" ORDER BY ts %s LIMIT %d", order, o.Limit)
 	return q, args
 }
+
+const systemDeviceClause = "(device_id IS NULL OR device_id = '' OR device_id = 'system')"

@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package volta;
 
+import "google/protobuf/timestamp.proto";
+
 option go_package = "github.com/monvit/volta/server/pb/types;types";
 
 message ListAgentsResponse {
@@ -9,10 +11,11 @@ message ListAgentsResponse {
 }
 
 message Agent {
-  string      id       = 1;
-  AgentStatus status   = 2;
-  string      hostname = 3;
-  string      alias    = 4;
+  string                    id        = 1;
+  AgentStatus               status    = 2;
+  string                    hostname  = 3;
+  string                    alias     = 4;
+  google.protobuf.Timestamp last_seen = 5;
 }
 
 enum AgentStatus {
