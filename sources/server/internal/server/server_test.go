@@ -47,6 +47,7 @@ func (f *fakeConnectStream) Recv() (*pbt.ControlMessage, error) {
 
 type fakeAgentStore struct {
 	upserted []dbstore.AgentRecord
+	touched  []string
 	override *string
 }
 
@@ -65,19 +66,28 @@ func (f *fakeAgentStore) UpsertAgent(_ context.Context, id, hostname, agentAlias
 	return rec, nil
 }
 
-func TestConnectExtractsAgentHelloAndPersistsAlias(t *testing.T) {
+func (f *fakeAgentStore) TouchAgentLastSeen(_ context.Context, id string, _ time.Time) error {
+	f.touched = append(f.touched, id)
+	return nil
+}
+
+func TestConnectExtractsAgentHelloAndPersistsLifecycle(t *testing.T) {
 	reg := &registry.AgentRegistry{}
+	bus := eventbus.New()
 	override := "server-override"
 	store := &fakeAgentStore{override: &override}
 	srv := &GRPCServer{
 		registry: reg,
-		bus:      eventbus.New(),
+		bus:      bus,
 		store:    store,
 	}
 
+	const agentID = "11111111-1111-1111-1111-111111111111"
+	sub := bus.Subscribe(agentID)
+
 	baseCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ctx := metadata.NewIncomingContext(baseCtx, metadata.Pairs("agent-id", "11111111-1111-1111-1111-111111111111"))
+	ctx := metadata.NewIncomingContext(baseCtx, metadata.Pairs("agent-id", agentID))
 	stream := &fakeConnectStream{
 		ctx:    ctx,
 		cancel: cancel,
@@ -103,11 +113,30 @@ func TestConnectExtractsAgentHelloAndPersistsAlias(t *testing.T) {
 	if store.upserted[0].Hostname != "worker-gpu-01" || store.upserted[0].AgentAlias != "lab-1" {
 		t.Fatalf("unexpected upserted record: %+v", store.upserted[0])
 	}
-	if _, ok := reg.GetInfo("11111111-1111-1111-1111-111111111111"); ok {
-		t.Errorf("expected agent removed from registry after disconnect")
+	if len(store.touched) != 1 || store.touched[0] != agentID {
+		t.Fatalf("expected TouchAgentLastSeen on disconnect, got %v", store.touched)
+	}
+
+	select {
+	case _, ok := <-sub.Ch():
+		if ok {
+			t.Fatalf("expected subscriber channel to be closed on disconnect")
+		}
+	default:
+		t.Fatalf("expected subscriber channel to be closed immediately on disconnect")
+	}
+
+	info, ok := reg.GetInfo(agentID)
+	if !ok {
+		t.Fatalf("expected agent retained in registry")
+	}
+	if info.Connected {
+		t.Errorf("expected agent marked disconnected after EOF")
+	}
+	if info.Hostname != "worker-gpu-01" || info.AgentAlias != "lab-1" || info.EffectiveAlias() != "server-override" {
+		t.Errorf("unexpected registry info: %+v", info)
 	}
 }
-
 func TestHandshakeBackwardCompatibleWithoutAgentHello(t *testing.T) {
 	reg := &registry.AgentRegistry{}
 	srv := &GRPCServer{registry: reg, bus: eventbus.New()}

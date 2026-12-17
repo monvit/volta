@@ -4,7 +4,7 @@ import { CATEGORY_COLOR } from "@/lib/color";
 import { formatMetricValue } from "@/lib/metrics";
 import type { LiveSeries } from "@/stores/metrics-store";
 
-const SPARK_POINTS = 60;
+export const SPARK_POINTS = 60;
 
 export function MetricCard({
   series,

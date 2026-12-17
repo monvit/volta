@@ -131,8 +131,9 @@ func (r *AgentRegistry) SyncPersisted(s *session.AgentSession, userAlias *string
 	return true
 }
 
-// Remove unregisters s only if s is still the active session for s.ID.
-func (r *AgentRegistry) Remove(s *session.AgentSession) bool {
+// Remove unregisters s only if s is still the active session for s.ID,
+// retaining the agent in known metadata as offline with updated LastSeen.
+func (r *AgentRegistry) Remove(s *session.AgentSession, seenAt time.Time) bool {
 	if s == nil {
 		return false
 	}
@@ -143,8 +144,21 @@ func (r *AgentRegistry) Remove(s *session.AgentSession) bool {
 		return false
 	}
 	delete(r.sessions, s.ID)
-	delete(r.known, s.ID)
+	if info, ok := r.known[s.ID]; ok {
+		info.LastSeen = seenAt.UTC()
+	}
 	return true
+}
+
+func (r *AgentRegistry) TouchLastSeen(id string, seenAt time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if info, ok := r.known[id]; ok {
+		if utc := seenAt.UTC(); utc.After(info.LastSeen) {
+			info.LastSeen = utc
+		}
+	}
 }
 
 func (r *AgentRegistry) Get(id string) *session.AgentSession {

@@ -15,17 +15,23 @@ type EventBus struct {
 type Subscriber struct {
 	ch      chan *types.MetricBatch
 	agentID string
+	once    sync.Once
 }
 
 func (s *Subscriber) Ch() <-chan *types.MetricBatch {
 	return s.ch
 }
 
+func (s *Subscriber) close() {
+	s.once.Do(func() {
+		close(s.ch)
+	})
+}
+
 func (b *EventBus) Publish(agentID string, metric *types.MetricBatch) {
 	b.mu.RLock()
-	subs := b.subs[agentID]
-	b.mu.RUnlock()
-	for _, sub := range subs {
+	defer b.mu.RUnlock()
+	for _, sub := range b.subs[agentID] {
 		select {
 		case sub.ch <- metric:
 		default:
@@ -50,12 +56,28 @@ func (b *EventBus) Unsubscribe(sub *Subscriber) {
 	subs := b.subs[sub.agentID]
 	for i, s := range subs {
 		if s == sub {
-			b.subs[sub.agentID] = append(subs[:i], subs[i+1:]...)
+			next := append(subs[:i], subs[i+1:]...)
+			if len(next) == 0 {
+				delete(b.subs, sub.agentID)
+			} else {
+				b.subs[sub.agentID] = next
+			}
 			break
 		}
 	}
+	sub.close()
 	b.mu.Unlock()
-	close(sub.ch)
+}
+
+// CloseAgent unsubscribes and closes every subscriber watching agentID.
+func (b *EventBus) CloseAgent(agentID string) {
+	b.mu.Lock()
+	subs := b.subs[agentID]
+	delete(b.subs, agentID)
+	for _, sub := range subs {
+		sub.close()
+	}
+	b.mu.Unlock()
 }
 
 func New() *EventBus {

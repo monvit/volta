@@ -3,6 +3,7 @@ package hub
 import (
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 	eventbus "github.com/monvit/volta/server/internal/eventBus"
@@ -71,7 +72,7 @@ func (h *WSHub) Run() {
 			h.mu.Lock()
 			for c := range h.clients {
 				h.bus.Unsubscribe(c.sub)
-				c.conn.Close()
+				_ = c.conn.Close()
 				delete(h.clients, c)
 			}
 			h.mu.Unlock()
@@ -85,10 +86,26 @@ func (h *WSHub) Close() {
 }
 
 func (h *WSHub) pumpToClient(c *WSClient) {
-	defer func() { h.remove <- c }()
+	defer func() {
+		_ = c.conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "agent disconnected"),
+			time.Now().Add(time.Second),
+		)
+		_ = c.conn.Close()
+		select {
+		case h.remove <- c:
+		case <-h.shutdown:
+		}
+	}()
 	for batch := range c.sub.Ch() {
-		data, _ := proto.Marshal(batch)
-		c.conn.WriteMessage(websocket.BinaryMessage, data)
+		data, err := proto.Marshal(batch)
+		if err != nil {
+			continue
+		}
+		if err := c.conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
+			return
+		}
 	}
 }
 
