@@ -270,6 +270,7 @@ type QueryOptions struct {
 	AgentID     string
 	MetricType  *int16
 	MetricTypes []int16
+	DeviceID    *string
 	Series      []SeriesFilter
 	From        time.Time
 	To          time.Time
@@ -333,6 +334,15 @@ func buildMetricsQuery(o QueryOptions) (string, []any) {
 	case o.MetricType != nil:
 		q += fmt.Sprintf(" AND metric_type = $%d", len(args)+1)
 		args = append(args, *o.MetricType)
+	}
+
+	if len(o.Series) == 0 && o.DeviceID != nil && *o.DeviceID != "" {
+		if *o.DeviceID == "system" {
+			q += " AND (device_id IS NULL OR device_id = '' OR device_id = 'system')"
+		} else {
+			q += fmt.Sprintf(" AND device_id = $%d", len(args)+1)
+			args = append(args, *o.DeviceID)
+		}
 	}
 
 	order := "ASC"
