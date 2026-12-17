@@ -2,8 +2,10 @@
 #include <signal.h>
 #include <sys/eventfd.h>
 #include <sys/signalfd.h>
+#include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <iostream>
 #include <stop_token>
 #include <string>
@@ -48,7 +50,10 @@ int agent_mode(int argc, const char* const* argv) {
   sigemptyset(&sigset);
   sigaddset(&sigset, SIGINT);
   sigaddset(&sigset, SIGTERM);
-  ::pthread_sigmask(SIG_BLOCK, &sigset, nullptr);
+  if (::pthread_sigmask(SIG_BLOCK, &sigset, nullptr) != 0) {
+    logger->Log(LogLevel::ERROR_LEVEL, "Failed to block termination signals");
+    return 1;
+  }
 
   control::UniqueFd sig_fd(::signalfd(-1, &sigset, SFD_NONBLOCK | SFD_CLOEXEC));
   control::UniqueFd wake_fd(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
@@ -63,8 +68,15 @@ int agent_mode(int argc, const char* const* argv) {
                             [&] { (void)::eventfd_write(wake_fd.get(), 1); });
     pollfd pfds[2] = {{sig_fd.get(), POLLIN, 0}, {wake_fd.get(), POLLIN, 0}};
     while (!st.stop_requested()) {
-      if (::poll(pfds, 2, -1) > 0 && (pfds[0].revents & POLLIN)) {
-        g_running = 0;
+      const int rc = ::poll(pfds, 2, -1);
+      if (rc < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      if (rc > 0 && (pfds[0].revents & POLLIN)) {
+        signalfd_siginfo info{};
+        [[maybe_unused]] const ssize_t n =
+            ::read(sig_fd.get(), &info, sizeof(info));
         stop_source.request_stop();
         return;
       }
@@ -117,9 +129,7 @@ int agent_mode(int argc, const char* const* argv) {
         server_connected.store(true);
         client::Client grpc_client(channel, agent_config, buffer,
                                    logger->WithName("gRPC Client"));
-        std::stop_callback on_stop(st,
-                                   [&grpc_client] { grpc_client.Cancel(); });
-        grpc_client.Connect();
+        grpc_client.Connect(st);
         server_connected.store(false);
       });
       std::stop_callback forward_stop(

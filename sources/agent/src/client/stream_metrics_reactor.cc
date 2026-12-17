@@ -41,8 +41,8 @@ void StreamMetricsReactor::Cancel() {
       cancelled_ = true;
       should_cancel = true;
     }
+    cv_.notify_all();
   }
-  cv_.notify_all();
   if (should_cancel) {
     context_.TryCancel();
   }
@@ -91,8 +91,8 @@ void StreamMetricsReactor::OnReadDone(bool ok) {
       std::lock_guard l(mu_);
       closed_ = true;
       cancelled = cancelled_;
+      cv_.notify_all();
     }
-    cv_.notify_all();
     logger_->Log(cancelled ? logging::LogLevel::DEBUG_LEVEL
                            : logging::LogLevel::ERROR_LEVEL,
                  "StreamMetricsReactor read {}",
@@ -137,8 +137,12 @@ void StreamMetricsReactor::OnWriteDone(bool ok) {
   if (!ok) {
     closed_ = true;
     const bool cancelled = cancelled_;
-    l.unlock();
+    const bool should_cancel = !done_ && !cancelled_;
     cv_.notify_all();
+    l.unlock();
+    if (should_cancel) {
+      context_.TryCancel();
+    }
     logger_->Log(cancelled ? logging::LogLevel::DEBUG_LEVEL
                            : logging::LogLevel::ERROR_LEVEL,
                  "StreamMetricsReactor write {}",
@@ -170,10 +174,8 @@ void StreamMetricsReactor::OnDone(const grpc::Status& status) {
   if (on_done_) {
     on_done_(status);
   }
-  {
-    std::lock_guard l(mu_);
-    done_ = true;
-  }
+  std::lock_guard l(mu_);
+  done_ = true;
   cv_.notify_all();
 }
 

@@ -1,11 +1,9 @@
 #ifndef VOLTA_AGENT_CLIENT_VOLTA_COLLECTOR_CLIENT_H_
 #define VOLTA_AGENT_CLIENT_VOLTA_COLLECTOR_CLIENT_H_
 
-#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <memory>
-#include <mutex>
 #include <stop_token>
 #include <string>
 
@@ -31,8 +29,7 @@ class Client final : public IMessageHandler {
          std::unique_ptr<logging::Logger> logger);
   ~Client() override = default;
 
-  void Connect();
-  void Cancel();
+  void Connect(std::stop_token stop_token = {});
   void OnMessage(
       const ::volta::ControlMessage& msg) override;  // IMessageHandler
 
@@ -53,8 +50,7 @@ class Client final : public IMessageHandler {
   std::unique_ptr<logging::Logger> logger_;
 
   std::unique_ptr<::volta::VoltaCollector::Stub> stub_;
-  std::mutex reactor_mu_;
-  std::atomic<bool> cancelled_{false};
+  std::stop_token stop_token_;
   // Destroyed in reverse order: connect_reactor_ stops before
   // stream_data_reactor_, and both stop before logger_.
   std::unique_ptr<StreamMetricsReactor> stream_data_reactor_;

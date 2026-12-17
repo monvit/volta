@@ -10,22 +10,26 @@ namespace client {
 ConnectReactor::ConnectReactor(IMessageHandler* handler, const std::string& id,
                                ::volta::VoltaCollector::Stub* stub,
                                std::unique_ptr<logging::Logger> logger)
-    : handler_(handler), logger_(std::move(logger)), id_(id) {
-  logger_->Log(logging::LogLevel::INFO_LEVEL,
-               "Starting ConnectReactor for agent {}", id);
+    : handler_(handler), stub_(stub), logger_(std::move(logger)), id_(id) {}
 
-  context_.AddMetadata("agent-id", id);
-  stub->async()->Connect(&context_, this);
+ConnectReactor::~ConnectReactor() {
+  if (!started_) return;
+  Cancel();
+  (void)Await();
+}
+
+void ConnectReactor::Start() {
+  logger_->Log(logging::LogLevel::INFO_LEVEL,
+               "Starting ConnectReactor for agent {}", id_);
+
+  started_ = true;
+  context_.AddMetadata("agent-id", id_);
+  stub_->async()->Connect(&context_, this);
 
   EnqueueWrite(CreateMessage(::volta::MessageType::MESSAGE_ID));
 
   StartRead(&res_);
   StartCall();
-}
-
-ConnectReactor::~ConnectReactor() {
-  Cancel();
-  (void)Await();
 }
 
 void ConnectReactor::OnWriteDone(bool ok) {
@@ -34,7 +38,11 @@ void ConnectReactor::OnWriteDone(bool ok) {
   if (!ok) {
     write_failed_ = true;
     const bool cancelled = cancelled_;
+    const bool should_cancel = !done_ && !cancelled_;
     l.unlock();
+    if (should_cancel) {
+      context_.TryCancel();
+    }
     logger_->Log(cancelled ? logging::LogLevel::DEBUG_LEVEL
                            : logging::LogLevel::ERROR_LEVEL,
                  "ConnectReactor write {} for agent {}",
@@ -78,11 +86,9 @@ void ConnectReactor::OnReadDone(bool ok) {
 }
 
 void ConnectReactor::OnDone(const grpc::Status& status) {
-  {
-    std::lock_guard l(mu_);
-    status_ = status;
-    done_ = true;
-  }
+  std::lock_guard l(mu_);
+  status_ = status;
+  done_ = true;
   cv_.notify_all();
 }
 
@@ -95,7 +101,8 @@ void ConnectReactor::Cancel() {
   context_.TryCancel();
 }
 
-grpc::Status ConnectReactor::Await() {
+grpc::Status ConnectReactor::Await(std::stop_token stop_token) {
+  std::stop_callback on_stop(stop_token, [this] { Cancel(); });
   std::unique_lock l(mu_);
   cv_.wait(l, [this] { return done_; });
   return status_;

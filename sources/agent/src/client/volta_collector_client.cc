@@ -40,6 +40,7 @@ std::shared_ptr<grpc::Channel> Client::CreateChannel(
         std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
     const auto slice = std::min(std::chrono::milliseconds(50), remaining);
     if (channel->WaitForConnected(std::chrono::system_clock::now() + slice)) {
+      if (stop_token.stop_requested()) return nullptr;
       return channel;
     }
   }
@@ -85,42 +86,26 @@ void Client::SaveUUID(const std::string& uuid) {
   id_ = uuid;
 }
 
-void Client::Cancel() {
-  std::lock_guard l(reactor_mu_);
-  cancelled_.store(true, std::memory_order_release);
-  if (connect_reactor_) connect_reactor_->Cancel();
-  if (stream_data_reactor_) stream_data_reactor_->Cancel();
-}
-
-void Client::Connect() {
+void Client::Connect(std::stop_token stop_token) {
   // TODO: handle case where UUID file exists but is empty or invalid
   LoadUUID(id_);
+  if (stop_token.stop_requested()) return;
 
-  ConnectReactor* connect_reactor = nullptr;
-  {
-    std::lock_guard l(reactor_mu_);
-    if (cancelled_.load(std::memory_order_acquire)) return;
-    connect_reactor_ = std::make_unique<ConnectReactor>(
-        this, id_, stub_.get(), logger_->WithName("ConnectReactor"));
-    connect_reactor = connect_reactor_.get();
-  }
+  stop_token_ = stop_token;
+  connect_reactor_ = std::make_unique<ConnectReactor>(
+      this, id_, stub_.get(), logger_->WithName("ConnectReactor"));
+  connect_reactor_->Start();
 
-  grpc::Status status = connect_reactor->Await();
+  grpc::Status status = connect_reactor_->Await(stop_token);
 
-  const bool was_cancelled =
-      cancelled_.exchange(true, std::memory_order_acq_rel);
-  std::unique_ptr<StreamMetricsReactor> stream_reactor;
-  std::unique_ptr<ConnectReactor> finished_connect;
-  {
-    std::lock_guard l(reactor_mu_);
-    stream_reactor = std::move(stream_data_reactor_);
-    finished_connect = std::move(connect_reactor_);
-  }
-  finished_connect.reset();
-  stream_reactor.reset();
+  // ConnectReactor::OnDone has completed, so no OnMessage/StreamData callbacks
+  // can run concurrently with teardown.
+  connect_reactor_.reset();
+  stream_data_reactor_.reset();
 
   if (!status.ok()) {
-    if (was_cancelled && status.error_code() == grpc::StatusCode::CANCELLED) {
+    if (stop_token.stop_requested() &&
+        status.error_code() == grpc::StatusCode::CANCELLED) {
       logger_->Log(LogLevel::INFO_LEVEL, "gRPC connection closed on shutdown");
     } else {
       logger_->Log(LogLevel::ERROR_LEVEL, "Stream closed with error: {}",
@@ -194,39 +179,35 @@ void Client::StreamData() {
     return;
   }
 
-  {
-    std::lock_guard l(reactor_mu_);
-    if (cancelled_.load(std::memory_order_acquire)) {
-      return;
-    }
-    if (stream_data_reactor_ != nullptr) {
-      logger_->Log(LogLevel::ERROR_LEVEL,
-                   "StreamData RPC already active, refusing to start another");
-      connect_reactor_->EnqueueWrite(
-          connect_reactor_->CreateMessage(::volta::MessageType::MESSAGE_ERROR,
-                                          "StreamData RPC already active"));
-      return;
-    }
-
-    stream_data_reactor_ = std::make_unique<StreamMetricsReactor>(
-        stub_.get(), id_, buffer_,
-        [this](const grpc::Status& status) {
-          if (!status.ok()) {
-            if (cancelled_.load(std::memory_order_acquire) &&
-                status.error_code() == grpc::StatusCode::CANCELLED) {
-              logger_->Log(LogLevel::INFO_LEVEL,
-                           "StreamData RPC closed on shutdown");
-            } else {
-              logger_->Log(LogLevel::ERROR_LEVEL, "StreamData RPC failed: {}",
-                           status.error_message());
-            }
-          } else {
-            logger_->Log(LogLevel::NOISY_LEVEL,
-                         "StreamData RPC completed successfully");
-          }
-        },
-        logger_->WithName("StreamMetricsReactor"));
+  if (stop_token_.stop_requested()) {
+    return;
   }
+  if (stream_data_reactor_ != nullptr) {
+    logger_->Log(LogLevel::ERROR_LEVEL,
+                 "StreamData RPC already active, refusing to start another");
+    connect_reactor_->EnqueueWrite(connect_reactor_->CreateMessage(
+        ::volta::MessageType::MESSAGE_ERROR, "StreamData RPC already active"));
+    return;
+  }
+
+  stream_data_reactor_ = std::make_unique<StreamMetricsReactor>(
+      stub_.get(), id_, buffer_,
+      [this](const grpc::Status& status) {
+        if (!status.ok()) {
+          if (stop_token_.stop_requested() &&
+              status.error_code() == grpc::StatusCode::CANCELLED) {
+            logger_->Log(LogLevel::INFO_LEVEL,
+                         "StreamData RPC closed on shutdown");
+          } else {
+            logger_->Log(LogLevel::ERROR_LEVEL, "StreamData RPC failed: {}",
+                         status.error_message());
+          }
+        } else {
+          logger_->Log(LogLevel::NOISY_LEVEL,
+                       "StreamData RPC completed successfully");
+        }
+      },
+      logger_->WithName("StreamMetricsReactor"));
 
   connect_reactor_->EnqueueWrite(
       connect_reactor_->CreateMessage(::volta::MessageType::MESSAGE_OK));

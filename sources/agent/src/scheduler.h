@@ -2,7 +2,6 @@
 #define VOLTA_AGENT_SRC_SCHEDULER_H_
 
 #include <atomic>
-#include <csignal>
 #include <memory>
 #include <stop_token>
 #include <string>
@@ -15,8 +14,6 @@
 #include "exporter.h"
 #include "logger/logger.h"
 #include "metric.h"
-
-extern volatile sig_atomic_t g_running;
 
 namespace volta {
 namespace agent {

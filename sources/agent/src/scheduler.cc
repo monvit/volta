@@ -13,8 +13,6 @@
 #include "control/control_command.h"
 #include "control/control_socket_path.h"
 
-volatile sig_atomic_t g_running = 1;
-
 namespace volta {
 namespace agent {
 
@@ -41,7 +39,7 @@ void Scheduler::RequestStop() { stop_source_.request_stop(); }
 void Scheduler::Run(std::stop_token external_stop) {
   std::stop_callback forward_stop(external_stop, [this] { RequestStop(); });
   auto stop_token = stop_source_.get_token();
-  if (stop_token.stop_requested() || !g_running) {
+  if (stop_token.stop_requested()) {
     return;
   }
 
@@ -93,7 +91,7 @@ void Scheduler::Run(std::stop_token external_stop) {
   std::vector<Metric> metrics;
   metrics.reserve(config_.requestedMetrics.size());
 
-  while (!stop_token.stop_requested() && g_running) {
+  while (!stop_token.stop_requested()) {
     for (const auto& collector : collectors_) {
       metrics.clear();
       collector->Collect(metrics);
@@ -105,7 +103,7 @@ void Scheduler::Run(std::stop_token external_stop) {
 
     std::unique_lock lock(wait_mu);
     wait_cv.wait_for(lock, stop_token, config_.collection_interval,
-                     [] { return !g_running; });
+                     [] { return false; });
   }
   // Stop accepting control commands before closing the dump so a late
   // dump_start cannot open a file after shutdown cleanup.
