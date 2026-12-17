@@ -1,6 +1,17 @@
+#include <poll.h>
+#include <signal.h>
+#include <sys/eventfd.h>
+#include <sys/signalfd.h>
+#include <unistd.h>
+
 #include <atomic>
+#include <cerrno>
 #include <iostream>
+#include <memory>
+#include <optional>
+#include <stop_token>
 #include <string>
+#include <thread>
 
 #include "cli/cli.h"
 #include "client/volta_collector_client.h"
@@ -8,23 +19,56 @@
 #include "config/config.h"
 #include "config/config_loader.h"
 #include "config/config_resolution.h"
+#include "control/unique_fd.h"
 #include "logger/logger_builder.h"
 #include "scheduler.h"
 
 using namespace volta::agent;
 using logging::LogLevel;
 
-static void on_signal(int) { g_running = 0; }
+namespace {
 
-void install_signal_handlers() {
-  struct sigaction sa{};
-  sa.sa_handler = on_signal;
-  sigemptyset(&sa.sa_mask);
-  sa.sa_flags = 0;
+std::optional<std::jthread> install_signal_handlers(
+    std::stop_source stop_source, logging::Logger& logger) {
+  sigset_t sigset;
+  sigemptyset(&sigset);
+  sigaddset(&sigset, SIGINT);
+  sigaddset(&sigset, SIGTERM);
+  if (::pthread_sigmask(SIG_BLOCK, &sigset, nullptr) != 0) {
+    logger.Log(LogLevel::ERROR_LEVEL, "Failed to block termination signals");
+    return std::nullopt;
+  }
 
-  sigaction(SIGINT, &sa, nullptr);
-  sigaction(SIGTERM, &sa, nullptr);
+  control::UniqueFd sig_fd(::signalfd(-1, &sigset, SFD_NONBLOCK | SFD_CLOEXEC));
+  control::UniqueFd wake_fd(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
+  if (!sig_fd || !wake_fd) {
+    logger.Log(LogLevel::ERROR_LEVEL, "Failed to initialize signal watcher");
+    return std::nullopt;
+  }
+
+  return std::jthread([sig_fd = std::move(sig_fd), wake_fd = std::move(wake_fd),
+                       stop_source](std::stop_token st) mutable {
+    std::stop_callback wake(
+        st, [&wake_fd] { (void)::eventfd_write(wake_fd.get(), 1); });
+    pollfd pfds[2] = {{sig_fd.get(), POLLIN, 0}, {wake_fd.get(), POLLIN, 0}};
+    while (!st.stop_requested()) {
+      const int rc = ::poll(pfds, 2, -1);
+      if (rc < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      if (rc > 0 && (pfds[0].revents & POLLIN)) {
+        signalfd_siginfo info{};
+        [[maybe_unused]] const ssize_t n =
+            ::read(sig_fd.get(), &info, sizeof(info));
+        stop_source.request_stop();
+        return;
+      }
+    }
+  });
 }
+
+}  // namespace
 
 int agent_mode(int argc, const char* const* argv) {
   config::Config default_config;
@@ -48,7 +92,12 @@ int agent_mode(int argc, const char* const* argv) {
     return 1;
   }
 
-  install_signal_handlers();
+  std::stop_source stop_source;
+  auto signal_thread = install_signal_handlers(stop_source, *logger);
+  if (!signal_thread) {
+    return 1;
+  }
+
   try {
     auto agent_config = config::ConfigLoader::LoadConfig(resolved.path);
     if (cli_options->log_level) {
@@ -79,23 +128,33 @@ int agent_mode(int argc, const char* const* argv) {
     Scheduler scheduler(agent_config, std::move(active_collectors), buffer,
                         server_connected, logger->WithName("Scheduler"));
 
-    auto grpc_logger = logger->WithName("gRPC");
-    std::jthread grpc_thread([logger = std::move(grpc_logger), &agent_config,
-                              &buffer, &server_connected]() {
-      if (auto channel = client::Client::CreateChannel(
-              agent_config.server_address + ":" +
-              std::to_string(agent_config.server_port))) {
+    auto stop_token = stop_source.get_token();
+    if (!stop_token.stop_requested()) {
+      auto grpc_logger = logger->WithName("gRPC");
+      std::jthread grpc_thread([logger = std::move(grpc_logger), &agent_config,
+                                &buffer,
+                                &server_connected](std::stop_token st) {
+        auto channel = client::Client::CreateChannel(
+            agent_config.server_address + ":" +
+                std::to_string(agent_config.server_port),
+            st);
+        if (!channel) {
+          if (!st.stop_requested()) {
+            logger->Log(LogLevel::ERROR_LEVEL, "Failed to create gRPC channel");
+          }
+          return;
+        }
         server_connected.store(true);
         client::Client grpc_client(channel, agent_config, buffer,
                                    logger->WithName("gRPC Client"));
-        grpc_client.Connect();
+        grpc_client.Connect(st);
         server_connected.store(false);
-      } else {
-        logger->Log(LogLevel::ERROR_LEVEL, "Failed to create gRPC channel");
-      }
-    });
+      });
+      std::stop_callback forward_stop(
+          stop_token, [&grpc_thread] { grpc_thread.request_stop(); });
 
-    scheduler.Run();
+      scheduler.Run(stop_token);
+    }
 
   } catch (const std::exception& e) {
     logger->Log(LogLevel::ERROR_LEVEL, "Critical error: {}", e.what());
