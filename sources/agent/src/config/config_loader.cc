@@ -26,7 +26,7 @@ using logging::LogLevel;
 
 std::set<std::string_view, std::less<>> ConfigLoader::kValidTopLevelKeys = {
     "core_affinity", "interval",    "server_address", "server_port",
-    "metrics",       "time_window", "log_level"};
+    "metrics",       "time_window", "log_level",      "uuid_path"};
 
 // What logger should be used before config is parsed?
 // stderr logger seems like a sane fallback
@@ -106,6 +106,7 @@ std::string ConfigLoader::SerializeConfig(const Config& config) {
       table.insert("log_level", "error");
       break;
   }
+  table.insert("uuid_path", config.uuid_path.string());
 
   std::ostringstream serialized;
   serialized << table;
@@ -144,6 +145,7 @@ void ConfigLoader::LoadConfigFile(const std::filesystem::path& path,
     LoadServerAddress(tbl, out_config);
     LoadServerPort(tbl, out_config);
     LoadMetrics(tbl, out_config);
+    LoadUuidPath(tbl, out_config);
     CheckKeys(tbl);
   } catch (const toml::parse_error& err) {
     logger_->Log(LogLevel::ERROR_LEVEL,
@@ -370,6 +372,17 @@ void ConfigLoader::LoadLogging(toml::table& tbl, Config& out_config) {
   } else if (tbl.contains("log_level")) {
     logger_->Log(LogLevel::ERROR_LEVEL,
                  "Invalid log_level type; expected a string");
+  }
+}
+
+void ConfigLoader::LoadUuidPath(toml::table& tbl, Config& out_config) {
+  if (auto path = tbl["uuid_path"].value<std::string>();
+      path && !path->empty()) {
+    out_config.uuid_path = *path;
+    logger_->Log(LogLevel::INFO_LEVEL, "UUID path set to {}", *path);
+  } else if (tbl.contains("uuid_path")) {
+    logger_->Log(LogLevel::ERROR_LEVEL,
+                 "Invalid uuid_path; expected a non-empty string");
   }
 }
 
