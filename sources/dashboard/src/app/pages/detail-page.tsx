@@ -8,6 +8,7 @@ import {
 } from "@phosphor-icons/react";
 import { fetchAgentMetrics, MetricsUnavailableError } from "@/api/client";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -18,6 +19,7 @@ import {
 } from "@/features/metrics/detail-chart-filters";
 import { LiveChart } from "@/features/metrics/live-chart";
 import { toDatetimeLocalValue, fromDatetimeLocalValue } from "@/lib/compare";
+import { groupGpuSeries } from "@/lib/gpu-groups";
 import { CATEGORIES, formatMetricValue } from "@/lib/metrics";
 import { computeStats } from "@/lib/stats";
 import { useSelectedAgentId } from "@/stores/agent-store";
@@ -46,12 +48,27 @@ function pointMatchesDevice(deviceId: string | null | undefined, seriesDeviceId:
 
 export function DetailPage() {
   const detailSeriesKey = useDetailSeriesKey();
-  const { setView, openCompareMetrics } = useUiActions();
-  const series = useSeries()[detailSeriesKey ?? ""];
+  const { setView, openDetail, openCompareMetrics } = useUiActions();
+  const allSeries = useSeries();
+  const series = allSeries[detailSeriesKey ?? ""];
   const metricType = series?.type;
   const seriesDeviceId = series?.deviceId ?? "system";
   const baseUrl = useBaseUrl();
   const agentId = useSelectedAgentId();
+
+  const gpuGroupByDeviceId = useMemo(() => {
+    const gpuSeries = Object.values(allSeries).filter((s) => s.category === "gpu");
+    return new Map(groupGpuSeries(gpuSeries).map((g) => [g.deviceId, g]));
+  }, [allSeries]);
+
+  const siblingDevices = useMemo(() => {
+    if (!series) return [];
+    return Object.values(allSeries)
+      .filter((s) => s.type === series.type)
+      .sort((a, b) => a.deviceId.localeCompare(b.deviceId));
+  }, [allSeries, series]);
+
+  const activeGpu = series?.category === "gpu" ? gpuGroupByDeviceId.get(series.deviceId) : undefined;
 
   const [chartFilters, setChartFilters] = useState(DEFAULT_DETAIL_CHART_FILTERS);
   const [mode, setMode] = useState<DetailMode>("live");
@@ -86,6 +103,7 @@ export function DetailPage() {
           from: new Date(fromMs).toISOString(),
           to: new Date(toMs).toISOString(),
           metricType,
+          deviceId: seriesDeviceId,
           limit: METRICS_LIMIT,
           signal,
         });
@@ -134,8 +152,11 @@ export function DetailPage() {
     if (mode === "history") void loadHistory();
   };
 
-  const activeValues = mode === "history" ? historyValues : (series?.values ?? []);
-  const stats = useMemo(() => computeStats(activeValues), [activeValues]);
+  const liveValues = series?.values;
+  const stats = useMemo(
+    () => computeStats(mode === "history" ? historyValues : (liveValues ?? [])),
+    [historyValues, liveValues, mode],
+  );
 
   if (!series) {
     return (
@@ -178,8 +199,23 @@ export function DetailPage() {
         <span className="text-foreground">{category?.label}</span>
         <span>/</span>
         <span className="text-foreground">{series.label}</span>
-        {series.deviceLabel && (
-          <span className="text-muted-foreground/70">· {series.deviceLabel}</span>
+        {activeGpu ? (
+          <span className="inline-flex items-center gap-1.5 text-muted-foreground/80">
+            <span>·</span>
+            <span
+              className="size-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: activeGpu.color }}
+              aria-hidden
+            />
+            <span>{activeGpu.label}</span>
+            {activeGpu.pciAddress && (
+              <span className="text-muted-foreground/60">({activeGpu.pciAddress})</span>
+            )}
+          </span>
+        ) : (
+          series.deviceLabel && (
+            <span className="text-muted-foreground/70">· {series.deviceLabel}</span>
+          )
         )}
 
         <div className="ml-auto flex items-center gap-1 rounded-none border border-border p-0.5">
@@ -205,9 +241,22 @@ export function DetailPage() {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {Icon && <Icon className="size-5 text-muted-foreground" />}
           <h1 className="font-heading text-lg font-medium">{series.label}</h1>
+          {activeGpu && (
+            <Badge variant="outline" className="gap-1.5 text-[11px]">
+              <span
+                className="size-2 shrink-0 rounded-full"
+                style={{ backgroundColor: activeGpu.color }}
+                aria-hidden
+              />
+              <span>{activeGpu.label}</span>
+              {activeGpu.pciAddress && (
+                <span className="text-muted-foreground">{activeGpu.pciAddress}</span>
+              )}
+            </Badge>
+          )}
         </div>
         <Button
           type="button"
@@ -219,6 +268,47 @@ export function DetailPage() {
           Compare metrics
         </Button>
       </div>
+
+      {siblingDevices.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-[10px] tracking-wide text-muted-foreground uppercase">
+            Device
+          </span>
+          {siblingDevices.map((sibling) => {
+            const gpu =
+              sibling.category === "gpu" ? gpuGroupByDeviceId.get(sibling.deviceId) : undefined;
+            const isActive = sibling.key === series.key;
+            return (
+              <Button
+                key={sibling.key}
+                type="button"
+                size="xs"
+                variant={isActive ? "secondary" : "outline"}
+                onClick={() => openDetail(sibling.key)}
+                title={gpu?.pciAddress ?? sibling.deviceLabel}
+                className="gap-1.5"
+              >
+                {gpu && (
+                  <span
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: gpu.color }}
+                    aria-hidden
+                  />
+                )}
+                <span>{gpu ? gpu.label : (sibling.deviceLabel ?? sibling.deviceId)}</span>
+                {gpu?.pciAddress && (
+                  <span className="hidden text-[10px] text-muted-foreground sm:inline">
+                    {gpu.pciAddress}
+                  </span>
+                )}
+                <span className="text-[10px] text-muted-foreground tabular-nums">
+                  · {fmt(sibling.last)}
+                </span>
+              </Button>
+            );
+          })}
+        </div>
+      )}
 
       {mode === "history" && (
         <form
@@ -304,6 +394,7 @@ export function DetailPage() {
         {showHistoryChart ? (
           <LiveChart
             series={series}
+            color={activeGpu?.color}
             height={320}
             times={mode === "history" ? historyTimes : undefined}
             values={mode === "history" ? historyValues : undefined}

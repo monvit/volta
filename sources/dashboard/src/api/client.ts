@@ -110,6 +110,7 @@ export interface FetchAgentMetricsOptions {
   from: string;
   to: string;
   metricType: number;
+  deviceId?: string;
   limit?: number;
   signal?: AbortSignal;
 }
@@ -118,13 +119,14 @@ export interface FetchAgentMetricsOptions {
 export async function fetchAgentMetrics(
   baseUrl: string,
   agentId: string,
-  { from, to, metricType, limit, signal }: FetchAgentMetricsOptions,
+  { from, to, metricType, deviceId, limit, signal }: FetchAgentMetricsOptions,
 ): Promise<AgentMetricPoint[]> {
   const params = new URLSearchParams({
     from,
     to,
     metric_type: String(metricType),
   });
+  if (deviceId) params.set("device_id", deviceId);
   if (limit != null) params.set("limit", String(limit));
 
   const url = apiUrl(
