@@ -13,7 +13,6 @@ namespace collectors {
 class NvmlCollector final : public RegisteredCollector<NvmlCollector> {
  public:
   NvmlCollector();
-  explicit NvmlCollector(const platform::NvmlApi* injected_nvml);
   ~NvmlCollector() override;
 
   NvmlCollector(const NvmlCollector&) = delete;
@@ -37,9 +36,7 @@ class NvmlCollector final : public RegisteredCollector<NvmlCollector> {
   std::vector<MetricType> requested_metrics_;
   std::vector<GpuDevice> devices_;
 
-  const platform::NvmlApi* injected_nvml_ = nullptr;
   const platform::NvmlApi* nvml_ = nullptr;
-  bool owns_nvml_ = false;
   bool initialized_ = false;
 };
 

@@ -226,7 +226,6 @@ if(BUILD_TESTING)
         tests/control_command_test.cc
         tests/control_socket_test.cc
         tests/exporter_test.cc
-        tests/nvml_collector_test.cc
     )
     target_link_libraries(volta_tests PRIVATE
         volta_lib

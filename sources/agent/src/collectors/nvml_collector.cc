@@ -32,9 +32,6 @@ uint32_t ExtractPciFunction(const nvmlPciInfo_t& pci_info) {
 
 NvmlCollector::NvmlCollector() = default;
 
-NvmlCollector::NvmlCollector(const platform::NvmlApi* injected_nvml)
-    : injected_nvml_(injected_nvml) {}
-
 NvmlCollector::~NvmlCollector() { Shutdown(); }
 
 void NvmlCollector::Shutdown() {
@@ -45,10 +42,9 @@ void NvmlCollector::Shutdown() {
     initialized_ = false;
   }
   devices_.clear();
-  nvml_ = nullptr;
-  if (owns_nvml_) {
+  if (nvml_ != nullptr) {
+    nvml_ = nullptr;
     platform::UnloadNvml();
-    owns_nvml_ = false;
   }
 }
 
@@ -67,8 +63,7 @@ bool NvmlCollector::Start(const std::vector<MetricType>& metrics) {
     return false;
   };
 
-  nvml_ = injected_nvml_ ? injected_nvml_ : platform::TryLoadNvml();
-  owns_nvml_ = injected_nvml_ == nullptr && nvml_ != nullptr;
+  nvml_ = platform::TryLoadNvml();
   if (nvml_ == nullptr) {
     log(logging::LogLevel::WARNING_LEVEL, "Failed to load NVML: {}",
         platform::NvmlLoadError());
