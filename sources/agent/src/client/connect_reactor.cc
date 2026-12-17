@@ -1,12 +1,7 @@
 #include "connect_reactor.h"
 
-#include <chrono>
-#include <csignal>
-
 #include "imessage_handler.h"
 #include "logger/logger.h"
-
-extern volatile sig_atomic_t g_running;
 
 namespace volta {
 namespace agent {
@@ -28,80 +23,110 @@ ConnectReactor::ConnectReactor(IMessageHandler* handler, const std::string& id,
   StartCall();
 }
 
+ConnectReactor::~ConnectReactor() {
+  Cancel();
+  (void)Await();
+}
+
 void ConnectReactor::OnWriteDone(bool ok) {
+  std::unique_lock l(mu_);
+  writing_ = false;
   if (!ok) {
-    logger_->Log(logging::LogLevel::ERROR_LEVEL,
-                 "ConnectReactor write failed for agent {}", id_);
+    write_failed_ = true;
+    const bool cancelled = cancelled_;
+    l.unlock();
+    logger_->Log(cancelled ? logging::LogLevel::DEBUG_LEVEL
+                           : logging::LogLevel::ERROR_LEVEL,
+                 "ConnectReactor write {} for agent {}",
+                 cancelled ? "cancelled" : "failed", id_);
     return;
   }
 
-  std::lock_guard l(mu_);
-
   writerqu_.pop();
-  writing_ = false;
-  logger_->Log(logging::LogLevel::DEBUG_LEVEL,
-               "Finished writing message to server, queue size: {}",
-               writerqu_.size());
+  const size_t remaining = writerqu_.size();
+  l.unlock();
 
+  logger_->Log(logging::LogLevel::DEBUG_LEVEL,
+               "Finished writing message to server, queue size: {}", remaining);
   Write();
 }
 
 void ConnectReactor::OnReadDone(bool ok) {
+  bool cancelled = false;
+  {
+    std::lock_guard l(mu_);
+    cancelled = cancelled_;
+  }
   if (!ok) {
-    logger_->Log(logging::LogLevel::ERROR_LEVEL,
-                 "ConnectReactor read failed for agent {}", id_);
+    logger_->Log(cancelled ? logging::LogLevel::DEBUG_LEVEL
+                           : logging::LogLevel::ERROR_LEVEL,
+                 "ConnectReactor read {} for agent {}",
+                 cancelled ? "cancelled" : "failed", id_);
     return;
   }
+  if (cancelled) return;
 
   logger_->Log(logging::LogLevel::DEBUG_LEVEL, "Message from server: {}",
                ::volta::MessageType_Name(res_.type()));
   handler_->OnMessage(res_);
+
+  {
+    std::lock_guard l(mu_);
+    if (cancelled_) return;
+  }
   StartRead(&res_);
 }
 
 void ConnectReactor::OnDone(const grpc::Status& status) {
-  std::unique_lock<std::mutex> l(mu_);
-  status_ = status;
-  done_ = true;
-  cv_.notify_one();
+  {
+    std::lock_guard l(mu_);
+    status_ = status;
+    done_ = true;
+  }
+  cv_.notify_all();
+}
+
+void ConnectReactor::Cancel() {
+  {
+    std::lock_guard l(mu_);
+    if (done_ || cancelled_) return;
+    cancelled_ = true;
+  }
+  context_.TryCancel();
 }
 
 grpc::Status ConnectReactor::Await() {
-  std::unique_lock<std::mutex> l(mu_);
-  while (!done_) {
-    if (!g_running) {
-      context_.TryCancel();
-    }
-    cv_.wait_for(l, std::chrono::milliseconds(200), [this] { return done_; });
-  }
-
-  return std::move(status_);
+  std::unique_lock l(mu_);
+  cv_.wait(l, [this] { return done_; });
+  return status_;
 }
 
 void ConnectReactor::EnqueueWrite(::volta::ControlMessage msg) {
   logger_->Log(logging::LogLevel::DEBUG_LEVEL,
                "Enqueuing message to server: {}",
                ::volta::MessageType_Name(msg.type()));
-
-  std::lock_guard l(mu_);
-
-  writerqu_.push(std::move(msg));
+  {
+    std::lock_guard l(mu_);
+    if (done_ || cancelled_ || write_failed_) return;
+    writerqu_.push(std::move(msg));
+  }
   Write();
 }
 
-// Must be called with wmu_ locked.
 void ConnectReactor::Write() {
-  if (writing_ || writerqu_.empty()) {
-    return;
+  const ::volta::ControlMessage* msg = nullptr;
+  {
+    std::lock_guard l(mu_);
+    if (writing_ || done_ || cancelled_ || write_failed_ || writerqu_.empty()) {
+      return;
+    }
+    writing_ = true;
+    msg = &writerqu_.front();
   }
-
   logger_->Log(logging::LogLevel::DEBUG_LEVEL,
                "Starting write of message to server: {}",
-               ::volta::MessageType_Name(writerqu_.front().type()));
-
-  writing_ = true;
-  auto& msg = writerqu_.front();
-  StartWrite(&msg);
+               ::volta::MessageType_Name(msg->type()));
+  StartWrite(msg);
 }
 
 ::volta::ControlMessage ConnectReactor::CreateMessage(

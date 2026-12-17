@@ -4,6 +4,7 @@
 #include <atomic>
 #include <csignal>
 #include <memory>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -28,7 +29,8 @@ class Scheduler {
                      std::atomic<bool>& server_connected,
                      std::unique_ptr<logging::Logger> logger);
 
-  void Run();
+  void Run(std::stop_token stop_token = {});
+  void RequestStop();
 
   std::atomic<bool> print_dashboard = false;
 
@@ -43,6 +45,7 @@ class Scheduler {
   std::atomic<bool>& server_connected_;
   Exporter exporter_;
   control::ControlSocket control_socket_;
+  std::stop_source stop_source_;
 };
 
 }  // namespace agent

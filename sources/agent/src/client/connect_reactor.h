@@ -23,6 +23,7 @@ class ConnectReactor final
   explicit ConnectReactor(IMessageHandler* handler, const std::string& id,
                           ::volta::VoltaCollector::Stub* stub,
                           std::unique_ptr<logging::Logger> logger);
+  ~ConnectReactor() override;
 
   // ClientBidiReactor
   void OnWriteDone(bool ok) override;
@@ -34,6 +35,7 @@ class ConnectReactor final
 
   ::volta::ControlMessage CreateMessage(::volta::MessageType type,
                                         const std::string& payload = "");
+  void Cancel();
   grpc::Status Await();
 
  private:
@@ -50,6 +52,8 @@ class ConnectReactor final
   grpc::Status status_;
   std::condition_variable cv_;
   bool done_ = false;
+  bool cancelled_ = false;
+  bool write_failed_ = false;
 };
 
 }  // namespace client

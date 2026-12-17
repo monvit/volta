@@ -2,7 +2,9 @@
 
 #include <grpcpp/create_channel.h>
 
+#include <algorithm>
 #include <fstream>
+#include <utility>
 
 #include "buffer.h"
 
@@ -15,28 +17,33 @@ std::filesystem::path Client::kUUIDFile = "agent.uuid";
 Client::Client(std::shared_ptr<grpc::Channel> channel, config::Config& config,
                std::shared_ptr<::volta::agent::MetricsBuffer> buffer,
                std::unique_ptr<logging::Logger> logger)
-    : stub_(::volta::VoltaCollector::NewStub(channel)),
-      config_(config),
-      buffer_(buffer),
-      logger_(std::move(logger)) {}
+    : config_(config),
+      buffer_(std::move(buffer)),
+      logger_(std::move(logger)),
+      stub_(::volta::VoltaCollector::NewStub(channel)) {}
 
 // TODO: consider making this more configurable, e.g. support TLS, custom
 // options, etc.
 std::shared_ptr<grpc::Channel> Client::CreateChannel(
-    const std::string& address) {
+    const std::string& address, std::stop_token stop_token,
+    std::chrono::milliseconds timeout) {
+  if (stop_token.stop_requested()) return nullptr;
   auto channel =
       grpc::CreateChannel(address, grpc::InsecureChannelCredentials());
-  if (!channel) {
-    return nullptr;
-  }
+  if (!channel) return nullptr;
 
-  // TODO: consider making timeout configurable
-  if (!channel->WaitForConnected(std::chrono::system_clock::now() +
-                                 std::chrono::seconds(5))) {
-    return nullptr;
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (!stop_token.stop_requested()) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) return nullptr;
+    const auto remaining =
+        std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
+    const auto slice = std::min(std::chrono::milliseconds(50), remaining);
+    if (channel->WaitForConnected(std::chrono::system_clock::now() + slice)) {
+      return channel;
+    }
   }
-
-  return channel;
+  return nullptr;
 }
 
 bool Client::LoadUUID(std::string& out_uuid) {
@@ -78,17 +85,47 @@ void Client::SaveUUID(const std::string& uuid) {
   id_ = uuid;
 }
 
+void Client::Cancel() {
+  std::lock_guard l(reactor_mu_);
+  cancelled_.store(true, std::memory_order_release);
+  if (connect_reactor_) connect_reactor_->Cancel();
+  if (stream_data_reactor_) stream_data_reactor_->Cancel();
+}
+
 void Client::Connect() {
   // TODO: handle case where UUID file exists but is empty or invalid
   LoadUUID(id_);
 
-  connect_reactor_ = std::make_unique<ConnectReactor>(
-      this, id_, stub_.get(), logger_->WithName("ConnectReactor"));
-  grpc::Status status = connect_reactor_->Await();
+  ConnectReactor* connect_reactor = nullptr;
+  {
+    std::lock_guard l(reactor_mu_);
+    if (cancelled_.load(std::memory_order_acquire)) return;
+    connect_reactor_ = std::make_unique<ConnectReactor>(
+        this, id_, stub_.get(), logger_->WithName("ConnectReactor"));
+    connect_reactor = connect_reactor_.get();
+  }
+
+  grpc::Status status = connect_reactor->Await();
+
+  const bool was_cancelled =
+      cancelled_.exchange(true, std::memory_order_acq_rel);
+  std::unique_ptr<StreamMetricsReactor> stream_reactor;
+  std::unique_ptr<ConnectReactor> finished_connect;
+  {
+    std::lock_guard l(reactor_mu_);
+    stream_reactor = std::move(stream_data_reactor_);
+    finished_connect = std::move(connect_reactor_);
+  }
+  finished_connect.reset();
+  stream_reactor.reset();
 
   if (!status.ok()) {
-    logger_->Log(LogLevel::ERROR_LEVEL, "Stream closed with error: {}",
-                 status.error_message());
+    if (was_cancelled && status.error_code() == grpc::StatusCode::CANCELLED) {
+      logger_->Log(LogLevel::INFO_LEVEL, "gRPC connection closed on shutdown");
+    } else {
+      logger_->Log(LogLevel::ERROR_LEVEL, "Stream closed with error: {}",
+                   status.error_message());
+    }
   }
 }
 
@@ -157,26 +194,39 @@ void Client::StreamData() {
     return;
   }
 
-  if (stream_data_reactor_ != nullptr) {
-    logger_->Log(LogLevel::ERROR_LEVEL,
-                 "StreamData RPC already active, refusing to start another");
-    connect_reactor_->EnqueueWrite(connect_reactor_->CreateMessage(
-        ::volta::MessageType::MESSAGE_ERROR, "StreamData RPC already active"));
-    return;
-  }
+  {
+    std::lock_guard l(reactor_mu_);
+    if (cancelled_.load(std::memory_order_acquire)) {
+      return;
+    }
+    if (stream_data_reactor_ != nullptr) {
+      logger_->Log(LogLevel::ERROR_LEVEL,
+                   "StreamData RPC already active, refusing to start another");
+      connect_reactor_->EnqueueWrite(
+          connect_reactor_->CreateMessage(::volta::MessageType::MESSAGE_ERROR,
+                                          "StreamData RPC already active"));
+      return;
+    }
 
-  stream_data_reactor_ = std::make_unique<StreamMetricsReactor>(
-      stub_.get(), id_, buffer_,
-      [this](const grpc::Status& status) {
-        if (!status.ok()) {
-          logger_->Log(LogLevel::ERROR_LEVEL, "StreamData RPC failed: {}",
-                       status.error_message());
-        } else {
-          logger_->Log(LogLevel::NOISY_LEVEL,
-                       "StreamData RPC completed successfully");
-        }
-      },
-      logger_->WithName("StreamMetricsReactor"));
+    stream_data_reactor_ = std::make_unique<StreamMetricsReactor>(
+        stub_.get(), id_, buffer_,
+        [this](const grpc::Status& status) {
+          if (!status.ok()) {
+            if (cancelled_.load(std::memory_order_acquire) &&
+                status.error_code() == grpc::StatusCode::CANCELLED) {
+              logger_->Log(LogLevel::INFO_LEVEL,
+                           "StreamData RPC closed on shutdown");
+            } else {
+              logger_->Log(LogLevel::ERROR_LEVEL, "StreamData RPC failed: {}",
+                           status.error_message());
+            }
+          } else {
+            logger_->Log(LogLevel::NOISY_LEVEL,
+                         "StreamData RPC completed successfully");
+          }
+        },
+        logger_->WithName("StreamMetricsReactor"));
+  }
 
   connect_reactor_->EnqueueWrite(
       connect_reactor_->CreateMessage(::volta::MessageType::MESSAGE_OK));

@@ -2,6 +2,7 @@
 #define VOLTA_AGENT_CLIENT_STREAM_METRICS_REACTOR_H_
 
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <queue>
 #include <thread>
@@ -27,7 +28,10 @@ class StreamMetricsReactor final
                        std::shared_ptr<::volta::agent::MetricsBuffer> buffer,
                        OnDoneCallback on_done,
                        std::unique_ptr<logging::Logger> logger);
-  ~StreamMetricsReactor() override = default;
+  ~StreamMetricsReactor() override;
+
+  void Cancel();
+  void Stop();
 
   // ClientBidiReactor
   void OnReadDone(bool ok) override;
@@ -37,6 +41,7 @@ class StreamMetricsReactor final
  private:
   using BatchId = uint64_t;
 
+  void PollLoop();
   void Write();
   void EnqueueMetrics();
   void EnqueueMetrics(const BufferKey& key);
@@ -46,18 +51,19 @@ class StreamMetricsReactor final
   grpc::ClientContext context_;
   std::shared_ptr<MetricsBuffer> buffer_;
 
-  std::jthread poll_thread_;
+  std::mutex mu_;
+  std::condition_variable cv_;
   std::unordered_map<BatchId, std::pair<BufferKey, SeriesBuffer::Snapshot>>
       pending_snapshots_;
-  std::mutex snapshot_mu_;
-
   std::queue<::volta::MetricBatch> writerqu_;
   bool writing_ = false;
-  std::mutex write_mu_;
+  bool closed_ = false;
+  bool cancelled_ = false;
+  bool done_ = false;
 
   ::volta::BatchAck ack_msg_;
-
   std::atomic<BatchId> batch_id_counter_{0};
+  std::thread poll_thread_;
 };
 
 }  // namespace client
