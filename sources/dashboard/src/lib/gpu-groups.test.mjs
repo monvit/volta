@@ -1,30 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  GPU_METRIC_TYPE,
-  groupGpuByMetric,
-  groupGpuSeries,
-  summarizeGpuGroups,
-} from "./gpu-groups.ts";
+import { GPU_METRIC_TYPE, groupGpuByMetric, groupGpuSeries } from "./gpu-groups.ts";
 
-function makeSeries(type, label, deviceId, last) {
+function makeSeries(type, label, deviceId) {
   return {
     key: `${type}::${deviceId}`,
     type,
     label,
     deviceId,
-    last,
   };
 }
 
 test("groupGpuSeries sorts GPUs by PCI address and metrics in monitoring order", () => {
   const input = [
-    makeSeries(GPU_METRIC_TYPE.TEMPERATURE, "Temperature", "gpu:0000:81:00.0", 72),
-    makeSeries(GPU_METRIC_TYPE.POWER, "Power", "gpu:0000:81:00.0", 290),
-    makeSeries(GPU_METRIC_TYPE.VRAM_USED, "VRAM Used", "gpu:0000:01:00.0", 12_000_000_000),
-    makeSeries(GPU_METRIC_TYPE.POWER, "Power", "gpu:0000:01:00.0", 210),
-    makeSeries(GPU_METRIC_TYPE.UTILIZATION, "Utilization", "gpu:0000:01:00.0", 90),
-    makeSeries(GPU_METRIC_TYPE.TEMPERATURE, "Temperature", "gpu:0000:01:00.0", 65),
+    makeSeries(GPU_METRIC_TYPE.TEMPERATURE, "Temperature", "gpu:0000:81:00.0"),
+    makeSeries(GPU_METRIC_TYPE.POWER, "Power", "gpu:0000:81:00.0"),
+    makeSeries(GPU_METRIC_TYPE.VRAM_USED, "VRAM Used", "gpu:0000:01:00.0"),
+    makeSeries(GPU_METRIC_TYPE.POWER, "Power", "gpu:0000:01:00.0"),
+    makeSeries(GPU_METRIC_TYPE.UTILIZATION, "Utilization", "gpu:0000:01:00.0"),
+    makeSeries(GPU_METRIC_TYPE.TEMPERATURE, "Temperature", "gpu:0000:01:00.0"),
   ];
 
   const groups = groupGpuSeries(input);
@@ -42,12 +36,6 @@ test("groupGpuSeries sorts GPUs by PCI address and metrics in monitoring order",
       GPU_METRIC_TYPE.VRAM_USED,
     ],
   );
-  assert.deepEqual(groups[0].summary, {
-    powerW: 210,
-    utilizationPct: 90,
-    tempC: 65,
-    vramUsedBytes: 12_000_000_000,
-  });
 
   assert.equal(groups[1].index, 1);
   assert.equal(groups[1].label, "GPU 1");
@@ -55,32 +43,11 @@ test("groupGpuSeries sorts GPUs by PCI address and metrics in monitoring order",
   assert.notEqual(groups[0].color, groups[1].color);
 });
 
-test("summarizeGpuGroups computes total power, total VRAM, avg utilization, and peak temp", () => {
-  const groups = groupGpuSeries([
-    makeSeries(GPU_METRIC_TYPE.POWER, "Power", "gpu:0000:01:00.0", 200),
-    makeSeries(GPU_METRIC_TYPE.UTILIZATION, "Utilization", "gpu:0000:01:00.0", 80),
-    makeSeries(GPU_METRIC_TYPE.TEMPERATURE, "Temperature", "gpu:0000:01:00.0", 64),
-    makeSeries(GPU_METRIC_TYPE.VRAM_USED, "VRAM Used", "gpu:0000:01:00.0", 10_000),
-    makeSeries(GPU_METRIC_TYPE.POWER, "Power", "gpu:0000:02:00.0", 300),
-    makeSeries(GPU_METRIC_TYPE.UTILIZATION, "Utilization", "gpu:0000:02:00.0", 60),
-    makeSeries(GPU_METRIC_TYPE.TEMPERATURE, "Temperature", "gpu:0000:02:00.0", 78),
-    makeSeries(GPU_METRIC_TYPE.VRAM_USED, "VRAM Used", "gpu:0000:02:00.0", 25_000),
-  ]);
-
-  assert.deepEqual(summarizeGpuGroups(groups), {
-    gpuCount: 2,
-    totalPowerW: 500,
-    avgUtilizationPct: 70,
-    maxTempC: 78,
-    totalVramUsedBytes: 35_000,
-  });
-});
-
 test("groupGpuByMetric pivots device groups into metric buckets in canonical and GPU order", () => {
   const groups = groupGpuSeries([
-    makeSeries(GPU_METRIC_TYPE.TEMPERATURE, "Temperature", "gpu:0000:01:00.0", 64),
-    makeSeries(GPU_METRIC_TYPE.POWER, "Power", "gpu:0000:02:00.0", 260),
-    makeSeries(GPU_METRIC_TYPE.TEMPERATURE, "Temperature", "gpu:0000:02:00.0", 71),
+    makeSeries(GPU_METRIC_TYPE.TEMPERATURE, "Temperature", "gpu:0000:01:00.0"),
+    makeSeries(GPU_METRIC_TYPE.POWER, "Power", "gpu:0000:02:00.0"),
+    makeSeries(GPU_METRIC_TYPE.TEMPERATURE, "Temperature", "gpu:0000:02:00.0"),
   ]);
 
   const byMetric = groupGpuByMetric(groups);
