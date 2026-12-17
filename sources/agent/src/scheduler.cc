@@ -104,7 +104,8 @@ void Scheduler::Run() {
 
 std::string Scheduler::DescribeKey(const BufferKey& key) {
   std::ostringstream out;
-  if (key.pci_domain || key.pci_bus || key.pci_device || key.pci_function) {
+  if ((key.metric_type >= 200 && key.metric_type < 300) || key.pci_domain ||
+      key.pci_bus || key.pci_device || key.pci_function) {
     out << "gpu=" << key.pci_domain << ':' << static_cast<int>(key.pci_bus)
         << ':' << static_cast<int>(key.pci_device) << '.'
         << static_cast<int>(key.pci_function);
