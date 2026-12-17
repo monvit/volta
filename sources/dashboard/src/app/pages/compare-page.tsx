@@ -116,7 +116,7 @@ export function ComparePage() {
 
   const [metricType, setMetricType] = useState<MetricType>(MetricType.CPU_POWER_PACKAGE);
   const [agentId, setAgentId] = useState<string>(selectedAgentId ?? "");
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>("all");
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
   const [multiAgents, setMultiAgents] = useState<string[]>(() =>
     agents.slice(0, 2).map((a) => a.id),
   );
@@ -187,19 +187,10 @@ export function ComparePage() {
       .map(([value, label]) => ({ value, label }));
   }, [agentId, gpuLabelByDeviceId, liveSeries, metricType, selectedAgentId]);
 
-  const activeDeviceId =
-    selectedDeviceId !== "all" && deviceOptions.some((d) => d.value === selectedDeviceId)
-      ? selectedDeviceId
-      : "all";
-  const deviceFilter = activeDeviceId === "all" ? undefined : activeDeviceId;
-
-  const deviceItems = useMemo(
-    () => [
-      { value: "all", label: `All devices (${deviceOptions.length})` },
-      ...deviceOptions,
-    ],
-    [deviceOptions],
-  );
+  const activeDeviceId = deviceOptions.some((d) => d.value === selectedDeviceId)
+    ? selectedDeviceId
+    : (deviceOptions[0]?.value ?? "");
+  const deviceFilter = deviceOptions.length > 1 && activeDeviceId ? activeDeviceId : undefined;
 
   useEffect(() => {
     if (selectedAgentId && !agentId) setAgentId(selectedAgentId);
@@ -789,7 +780,7 @@ export function ComparePage() {
                   <Label htmlFor="compare-device">Device</Label>
                   <Select
                     value={activeDeviceId}
-                    items={deviceItems}
+                    items={deviceOptions}
                     onValueChange={(value) => {
                       if (value != null) setSelectedDeviceId(value);
                     }}
@@ -798,7 +789,7 @@ export function ComparePage() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {deviceItems.map((item) => (
+                      {deviceOptions.map((item) => (
                         <SelectItem key={item.value} value={item.value} className="font-mono">
                           {item.label}
                         </SelectItem>
