@@ -119,6 +119,7 @@ TEST_F(ConfigResolutionTest, SerializesAndReloadsDefaultConfig) {
   EXPECT_EQ(reloaded.requestedMetrics, defaults.requestedMetrics);
   EXPECT_EQ(reloaded.buffered_time_window, defaults.buffered_time_window);
   EXPECT_EQ(reloaded.log_level, defaults.log_level);
+  EXPECT_EQ(reloaded.uuid_path, defaults.uuid_path);
   for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
     EXPECT_EQ(CPU_ISSET(cpu, &reloaded.core_affinity),
               CPU_ISSET(cpu, &defaults.core_affinity));
@@ -131,6 +132,26 @@ TEST_F(ConfigResolutionTest, LoadsLoggingOptions) {
 
   const auto loaded = ConfigLoader::LoadConfig(config_path);
   EXPECT_EQ(loaded.log_level, logging::LogLevel::DEBUG_LEVEL);
+}
+
+TEST_F(ConfigResolutionTest, LoadsUuidPathOption) {
+  const auto custom_path = tmp_.path() / "custom" / "my-agent.uuid";
+  const auto config_path =
+      WriteFile(tmp_.path(), "uuid.conf",
+                "uuid_path = \"" + custom_path.string() + "\"\n");
+
+  const auto loaded = ConfigLoader::LoadConfig(config_path);
+  EXPECT_EQ(loaded.uuid_path, custom_path);
+
+  const auto empty_config =
+      WriteFile(tmp_.path(), "uuid-empty.conf", "uuid_path = \"\"\n");
+  EXPECT_EQ(ConfigLoader::LoadConfig(empty_config).uuid_path,
+            std::filesystem::path(Config::kDefaultUuidPath));
+
+  const auto wrong_type =
+      WriteFile(tmp_.path(), "uuid-int.conf", "uuid_path = 123\n");
+  EXPECT_EQ(ConfigLoader::LoadConfig(wrong_type).uuid_path,
+            std::filesystem::path(Config::kDefaultUuidPath));
 }
 
 TEST_F(ConfigResolutionTest, ParseAgentOptions) {
@@ -167,6 +188,27 @@ TEST_F(ConfigResolutionTest, ParseAgentOptions) {
 
   const char* argv8[] = {"prog", "--log-level", "invalid"};
   EXPECT_FALSE(cli::ParseAgentOptions(3, argv8).has_value());
+
+  const char* argv9[] = {"prog", "--uuid-path", "/var/lib/volta/custom.uuid"};
+  auto o9 = cli::ParseAgentOptions(3, argv9);
+  ASSERT_TRUE(o9.has_value());
+  ASSERT_TRUE(o9->uuid_path.has_value());
+  EXPECT_EQ(*o9->uuid_path, "/var/lib/volta/custom.uuid");
+
+  const char* argv10[] = {"prog", "--uuid-path=/tmp/agent.uuid"};
+  auto o10 = cli::ParseAgentOptions(2, argv10);
+  ASSERT_TRUE(o10.has_value());
+  ASSERT_TRUE(o10->uuid_path.has_value());
+  EXPECT_EQ(*o10->uuid_path, "/tmp/agent.uuid");
+
+  const char* argv11[] = {"prog", "--uuid-path"};
+  EXPECT_FALSE(cli::ParseAgentOptions(2, argv11).has_value());
+
+  const char* argv12[] = {"prog", "--uuid-path", ""};
+  EXPECT_FALSE(cli::ParseAgentOptions(3, argv12).has_value());
+
+  const char* argv13[] = {"prog", "--uuid-path="};
+  EXPECT_FALSE(cli::ParseAgentOptions(2, argv13).has_value());
 }
 
 TEST_F(ConfigResolutionTest, ResolutionPrecedence) {

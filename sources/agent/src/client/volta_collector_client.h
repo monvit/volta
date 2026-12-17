@@ -49,8 +49,6 @@ class Client final : public IMessageHandler {
   std::unique_ptr<ConnectReactor> connect_reactor_;
   std::unique_ptr<StreamMetricsReactor> stream_data_reactor_;
   std::unique_ptr<logging::Logger> logger_;
-
-  static std::filesystem::path kUUIDFile;
 };
 
 }  // namespace client
