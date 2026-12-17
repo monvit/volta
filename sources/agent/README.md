@@ -114,6 +114,34 @@ metrics = [
 
 Unknown top-level keys are ignored with a warning.
 
+## Portable Linux Bundle
+
+To build a relocatable archive that does not need package installation, the
+pipeline builds on supported Debian 13 (Trixie) and bundles the agent's complete
+shared-library closure:
+
+```bash
+bash scripts/build-agent-portable.sh
+```
+
+The output is `sources/agent/build-portable/volta-agent-portable-amd64.tar.gz`.
+Extract it anywhere and run directly from the extracted directory:
+
+```bash
+tar -xzf volta-agent-portable-amd64.tar.gz
+cd volta-agent-portable-amd64
+./volta config init agent.conf  # optional: create a writable config
+# Edit agent.conf to set server_address/server_port.
+./voltad --config agent.conf
+```
+
+The bundle is distro-independent for x86_64 Linux: it includes its own dynamic
+loader and shared-library dependencies, so it does not install files or require
+apt on the host. It runs against the host kernel and host `/proc` and `/sys`,
+so hardware access permissions still apply. NVIDIA GPU metrics require a
+compatible host NVIDIA driver/NVML library. See the bundled `README.txt` for
+the same instructions.
+
 ## Install and Run as a systemd Service
 
 ### Build distribution packages
@@ -144,7 +172,8 @@ VOLTA_BUILD_IMAGE=ubuntu:24.04 VOLTA_OUTPUT_SUFFIX=-ubuntu-24.04 \
 
 The [package workflow](../../.github/workflows/agent_packages.yml) builds the
 Debian 13 and Ubuntu 26.04 packages, installs each one in a systemd container,
-and publishes both as GitHub Release assets on pushes to `main`. See the
+builds and uploads the portable Linux bundle, and publishes all three artifacts
+as GitHub Release assets on pushes to `main`. See the
 [Debian builder](../../nix/packages/build-agent-deb/README.md) and
 [Ubuntu builder](../../nix/packages/build-agent-ubuntu/README.md) for the same
 commands from the point of view of each package.
