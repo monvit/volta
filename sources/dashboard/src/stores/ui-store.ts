@@ -13,7 +13,6 @@ interface UiActions {
   setGpuGroupMode: (mode: GpuGroupMode) => void;
   toggleCategoryCollapsed: (categoryId: string) => void;
   toggleGpuCollapsed: (deviceId: string) => void;
-  expandGpu: (deviceId: string) => void;
   toggleSidebar: () => void;
 }
 
@@ -60,12 +59,6 @@ const useUiStore = create<UiState>()(
           set((s) => ({ collapsedCategories: toggleInList(s.collapsedCategories, categoryId) })),
         toggleGpuCollapsed: (deviceId) =>
           set((s) => ({ collapsedGpus: toggleInList(s.collapsedGpus, deviceId) })),
-        expandGpu: (deviceId) =>
-          set((s) => ({
-            collapsedGpus: s.collapsedGpus.includes(deviceId)
-              ? s.collapsedGpus.filter((x) => x !== deviceId)
-              : s.collapsedGpus,
-          })),
         toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       },
     }),
