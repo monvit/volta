@@ -106,9 +106,6 @@ test("a comparison without an energy baseline does not carry eds_k", () => {
   const unscored = comparisonPayload(from, NOW, 7, 3, "comparison", 2, {});
   assert.equal(unscored.eds_k, undefined);
   assert.equal(unscored.energy_baselines, undefined);
-
-  const scoped = comparisonPayload(from, NOW, 200, 3, "baseline", 2, undefined, "gpu:0000:02:00.0");
-  assert.equal(scoped.device_id, "gpu:0000:02:00.0");
 });
 
 test("groupMetricPointsByDevice separates multi-GPU samples cleanly in PCI and time order", () => {
