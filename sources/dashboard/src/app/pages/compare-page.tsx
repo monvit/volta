@@ -726,7 +726,13 @@ export function ComparePage() {
       ) : (
         <>
           <Card className="gap-4 p-4">
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              className={
+                mode === "time-shift" && deviceOptions.length > 1 && showKInput
+                  ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
+                  : "grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
+              }
+            >
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="compare-metric">Metric</Label>
                 <Select
