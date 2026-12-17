@@ -37,6 +37,7 @@ export interface AnalysisRequestPayload {
   from: string;
   to: string;
   metric_types: number[];
+  device_id?: string;
   bucket_seconds: number;
   sigma: number;
   sma_period: number;
