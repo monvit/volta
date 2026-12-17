@@ -181,10 +181,7 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 		metricType = &mt
 	}
 
-	var deviceID *string
-	if raw := strings.TrimSpace(r.URL.Query().Get("device_id")); raw != "" {
-		deviceID = &raw
-	}
+	deviceID := optionalTrimmed(r.URL.Query().Get("device_id"))
 
 	limit := 1000
 	if raw := r.URL.Query().Get("limit"); raw != "" {
@@ -335,10 +332,7 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 		}
 	}
 
-	var filterDeviceID *string
-	if trimmed := strings.TrimSpace(payload.DeviceID); trimmed != "" {
-		filterDeviceID = &trimmed
-	}
+	filterDeviceID := optionalTrimmed(payload.DeviceID)
 
 	limit := s.analyzer.MaxRows()
 	points, err := s.store.Query(r.Context(), dbstore.QueryOptions{
@@ -502,6 +496,13 @@ func readBody(r *http.Request) []byte {
 	defer r.Body.Close()
 	data, _ := io.ReadAll(r.Body)
 	return data
+}
+
+func optionalTrimmed(s string) *string {
+	if trimmed := strings.TrimSpace(s); trimmed != "" {
+		return &trimmed
+	}
+	return nil
 }
 
 func analysisSeries(pairs [][2]string) ([]dbstore.SeriesFilter, error) {
