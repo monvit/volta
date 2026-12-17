@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { GpuSection } from "@/features/metrics/gpu-section";
 import { MetricCard } from "@/features/metrics/metric-card";
 import { CATEGORIES } from "@/lib/metrics";
 import { useSeries, useStreamStatus, type LiveSeries } from "@/stores/metrics-store";
@@ -54,6 +55,9 @@ export function DashboardPage() {
       {CATEGORIES.map((category) => {
         const list = grouped.get(category.id);
         if (!list?.length) return null;
+        if (category.id === "gpu") {
+          return <GpuSection key={category.id} series={list} onOpen={openDetail} />;
+        }
         const Icon = category.icon;
         return (
           <section key={category.id} className="flex flex-col gap-3">
