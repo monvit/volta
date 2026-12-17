@@ -150,6 +150,17 @@ func (r *AgentRegistry) Remove(s *session.AgentSession, seenAt time.Time) bool {
 	return true
 }
 
+func (r *AgentRegistry) TouchLastSeen(id string, seenAt time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if info, ok := r.known[id]; ok {
+		if utc := seenAt.UTC(); utc.After(info.LastSeen) {
+			info.LastSeen = utc
+		}
+	}
+}
+
 func (r *AgentRegistry) Get(id string) *session.AgentSession {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

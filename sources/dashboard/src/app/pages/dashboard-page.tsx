@@ -119,7 +119,12 @@ export function DashboardPage() {
     );
   }
 
-  return <SeriesGrid grouped={grouped} onOpen={(key) => openDetail(key, series[key])} />;
+  return (
+    <SeriesGrid
+      grouped={grouped}
+      onOpen={(key) => openDetail(key, selectedAgent.id, series[key])}
+    />
+  );
 }
 
 /** Fixed overview window, ending at last-seen for an offline agent. Each series keeps its newest 60 samples inside it. */
@@ -225,7 +230,10 @@ function OfflineAgentDashboard({ agent }: { agent: Agent }) {
           body="Nothing was stored in the hour before this agent was last seen."
         />
       ) : (
-        <SeriesGrid grouped={grouped} onOpen={(key) => openDetail(key, seriesByKey.get(key))} />
+        <SeriesGrid
+          grouped={grouped}
+          onOpen={(key) => openDetail(key, agentId, seriesByKey.get(key))}
+        />
       )}
     </div>
   );

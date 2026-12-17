@@ -367,3 +367,71 @@ func TestAgentMetricsPerSeriesLimitQueryParam(t *testing.T) {
 		}
 	}
 }
+
+func TestListAgentsMergesFreshRegistryAliasOverStaleDB(t *testing.T) {
+	reg := &registry.AgentRegistry{}
+	tOld := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	tNew := tOld.Add(5 * time.Minute)
+	dbOverride := "pinned-user-alias"
+
+	// Simulate UpsertAgent failing on reconnect so DB still holds old agent_alias/last_seen.
+	reg.Add(&session.AgentSession{ID: "agent-renamed"}, "host-1", "fresh-alias", tNew)
+	reg.Add(&session.AgentSession{ID: "agent-cleared"}, "host-2", "", tNew)
+	reg.Add(&session.AgentSession{ID: "agent-overridden"}, "host-3", "new-agent-alias", tNew)
+
+	store := &testMetricStore{
+		agents: map[string]dbstore.AgentRecord{
+			"agent-renamed": {
+				ID:         "agent-renamed",
+				Hostname:   "host-1",
+				AgentAlias: "stale-alias",
+				FirstSeen:  tOld,
+				LastSeen:   tOld,
+			},
+			"agent-cleared": {
+				ID:         "agent-cleared",
+				Hostname:   "host-2",
+				AgentAlias: "stale-alias",
+				FirstSeen:  tOld,
+				LastSeen:   tOld,
+			},
+			"agent-overridden": {
+				ID:         "agent-overridden",
+				Hostname:   "host-3",
+				AgentAlias: "stale-alias",
+				UserAlias:  &dbOverride,
+				FirstSeen:  tOld,
+				LastSeen:   tOld,
+			},
+		},
+	}
+
+	server := NewHTTPServer(reg, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
+	server.store = store
+
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("got status %d: %s", res.Code, res.Body.String())
+	}
+
+	var list pbt.ListAgentsResponse
+	if err := protojson.Unmarshal(res.Body.Bytes(), &list); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	byID := make(map[string]*pbt.Agent, len(list.Agents))
+	for _, a := range list.Agents {
+		byID[a.Id] = a
+	}
+
+	if got := byID["agent-renamed"].GetAlias(); got != "fresh-alias" {
+		t.Errorf("agent-renamed alias = %q, want %q", got, "fresh-alias")
+	}
+	if got := byID["agent-cleared"].GetAlias(); got != "" {
+		t.Errorf("agent-cleared alias = %q, want empty", got)
+	}
+	if got := byID["agent-overridden"].GetAlias(); got != dbOverride {
+		t.Errorf("agent-overridden alias = %q, want %q", got, dbOverride)
+	}
+}

@@ -60,7 +60,7 @@ func (s *Store) TouchAgentLastSeen(ctx context.Context, id string, seenAt time.T
 
 	_, err := s.pool.Exec(
 		ctx,
-		`UPDATE agents SET last_seen = $2 WHERE id = $1`,
+		`UPDATE agents SET last_seen = GREATEST(last_seen, $2) WHERE id = $1`,
 		id, seenAt.UTC(),
 	)
 	if err != nil {

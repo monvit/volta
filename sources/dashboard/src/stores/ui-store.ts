@@ -7,7 +7,7 @@ export type CompareMode = "time-shift" | "multi-agent" | "multi-metric";
 
 interface UiActions {
   setView: (view: View) => void;
-  openDetail: (seriesKey: string, snapshot?: LiveSeries) => void;
+  openDetail: (seriesKey: string, agentId: string, snapshot?: LiveSeries) => void;
   setCompareMode: (mode: CompareMode) => void;
   openCompareMetrics: (analysisKey: string) => void;
   toggleSidebar: () => void;
@@ -18,6 +18,8 @@ interface UiState {
   view: View;
   /** Series key (see `lib/metrics.ts#seriesKey`) shown on the detail page. */
   detailSeriesKey: string | null;
+  /** Agent ID that owns `detailSeriesSnapshot`, preventing cross-agent snapshot reuse. */
+  detailSeriesAgentId: string | null;
   /** Fallback series metadata used when opening a historical/offline metric detail. */
   detailSeriesSnapshot: LiveSeries | null;
   compareMode: CompareMode;
@@ -32,6 +34,7 @@ const useUiStore = create<UiState>()(
     (set) => ({
       view: "dashboard",
       detailSeriesKey: null,
+      detailSeriesAgentId: null,
       detailSeriesSnapshot: null,
       compareMode: "time-shift",
       compareInitialSeriesKey: null,
@@ -39,10 +42,11 @@ const useUiStore = create<UiState>()(
       showOfflineAgents: true,
       actions: {
         setView: (view) => set({ view }),
-        openDetail: (seriesKey, snapshot) =>
+        openDetail: (seriesKey, agentId, snapshot) =>
           set({
             view: "detail",
             detailSeriesKey: seriesKey,
+            detailSeriesAgentId: agentId,
             detailSeriesSnapshot: snapshot ?? null,
           }),
         setCompareMode: (compareMode) => set({ compareMode }),
@@ -68,6 +72,7 @@ const useUiStore = create<UiState>()(
 
 export const useView = () => useUiStore((s) => s.view);
 export const useDetailSeriesKey = () => useUiStore((s) => s.detailSeriesKey);
+export const useDetailSeriesAgentId = () => useUiStore((s) => s.detailSeriesAgentId);
 export const useDetailSeriesSnapshot = () => useUiStore((s) => s.detailSeriesSnapshot);
 export const useCompareMode = () => useUiStore((s) => s.compareMode);
 export const useCompareInitialSeriesKey = () => useUiStore((s) => s.compareInitialSeriesKey);

@@ -170,9 +170,10 @@ func toProtoAgent(id, hostname, effectiveAlias string, online bool, lastSeen tim
 // GET /api/agents
 func (s *HTTPServer) HandleListAgents(w http.ResponseWriter, r *http.Request) {
 	type entry struct {
-		agent    *pbt.Agent
-		online   bool
-		lastSeen time.Time
+		agent        *pbt.Agent
+		online       bool
+		lastSeen     time.Time
+		hasUserAlias bool
 	}
 
 	byID := make(map[string]*entry)
@@ -184,8 +185,9 @@ func (s *HTTPServer) HandleListAgents(w http.ResponseWriter, r *http.Request) {
 		} else {
 			for _, rec := range records {
 				byID[rec.ID] = &entry{
-					agent:    toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias(), false, rec.LastSeen),
-					lastSeen: rec.LastSeen,
+					agent:        toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias(), false, rec.LastSeen),
+					lastSeen:     rec.LastSeen,
+					hasUserAlias: rec.UserAlias != nil && *rec.UserAlias != "",
 				}
 			}
 		}
@@ -194,6 +196,7 @@ func (s *HTTPServer) HandleListAgents(w http.ResponseWriter, r *http.Request) {
 	if s.registry != nil {
 		for _, info := range s.registry.ListInfo() {
 			if existing, ok := byID[info.ID]; ok {
+				newer := info.LastSeen.After(existing.lastSeen)
 				if info.Connected {
 					existing.online = true
 					existing.agent.Status = pbt.AgentStatus_AGENT_STATUS_CONNECTED
@@ -201,7 +204,13 @@ func (s *HTTPServer) HandleListAgents(w http.ResponseWriter, r *http.Request) {
 				if info.Hostname != "" {
 					existing.agent.Hostname = info.Hostname
 				}
-				if info.LastSeen.After(existing.lastSeen) {
+				if info.UserAlias != nil && *info.UserAlias != "" {
+					existing.agent.Alias = *info.UserAlias
+					existing.hasUserAlias = true
+				} else if !existing.hasUserAlias && (info.AgentAlias != "" || newer) {
+					existing.agent.Alias = info.AgentAlias
+				}
+				if newer {
 					existing.lastSeen = info.LastSeen
 					existing.agent.LastSeen = timestampOrNil(info.LastSeen)
 				}
@@ -209,9 +218,10 @@ func (s *HTTPServer) HandleListAgents(w http.ResponseWriter, r *http.Request) {
 			}
 
 			byID[info.ID] = &entry{
-				agent:    toProtoAgent(info.ID, info.Hostname, info.EffectiveAlias(), info.Connected, info.LastSeen),
-				online:   info.Connected,
-				lastSeen: info.LastSeen,
+				agent:        toProtoAgent(info.ID, info.Hostname, info.EffectiveAlias(), info.Connected, info.LastSeen),
+				online:       info.Connected,
+				lastSeen:     info.LastSeen,
+				hasUserAlias: info.UserAlias != nil && *info.UserAlias != "",
 			}
 		}
 	}

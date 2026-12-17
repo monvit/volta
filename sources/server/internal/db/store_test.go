@@ -140,10 +140,21 @@ func TestBuildMetricsQueryPerSeries(t *testing.T) {
 	if len(args) != 5 || args[3] != mt || args[4] != 60 {
 		t.Fatalf("expected metric type at $4 and limit 60 at $5, got %v", args)
 	}
-	if !strings.Contains(q, "AND metric_type = $4") || !strings.Contains(q, "LIMIT $5") {
+	if !strings.Contains(q, "AND metric_type = $4") || strings.Count(q, "LIMIT $5") != 2 {
 		t.Errorf("placeholder order drifted:\n%s", q)
 	}
-	if !strings.Contains(q, "device_id IS NOT DISTINCT FROM s.device_id") {
-		t.Errorf("per-series query must match a NULL device id:\n%s", q)
+	if strings.Contains(q, "IS NOT DISTINCT FROM") {
+		t.Errorf("per-series query must not use non-indexable IS NOT DISTINCT FROM:\n%s", q)
+	}
+	for _, want := range []string{
+		"UNION ALL",
+		"AND device_id = s.device_id",
+		"WHERE s.device_id IS NOT NULL",
+		"AND device_id IS NULL",
+		"WHERE s.device_id IS NULL",
+	} {
+		if !strings.Contains(q, want) {
+			t.Errorf("per-series query missing %q:\n%s", want, q)
+		}
 	}
 }

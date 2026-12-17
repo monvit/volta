@@ -174,3 +174,21 @@ export function defaultHistoryRangeForAgent(
   const to = historyAnchorMs(isAgentOffline(agent), agentLastSeenMs(agent), nowMs);
   return { from: to - durationMs, to };
 }
+
+/**
+ * Anchors a multi-agent history window's end timestamp. When every selected
+ * agent is offline, anchors shortly after the latest `lastSeen` among them.
+ */
+export function multiAgentHistoryAnchorMs(
+  agents: readonly Pick<AgentLike, "id" | "status" | "lastSeen">[],
+  selectedIds: readonly string[],
+  nowMs = Date.now(),
+): number {
+  const selected = agents.filter((a) => selectedIds.includes(a.id));
+  const allOffline = selected.length > 0 && selected.every(isAgentOffline);
+  const lastSeenTimes = selected
+    .map(agentLastSeenMs)
+    .filter((ms): ms is number => ms != null && ms < nowMs);
+  const maxLastSeen = lastSeenTimes.length > 0 ? Math.max(...lastSeenTimes) : null;
+  return historyAnchorMs(allOffline, maxLastSeen, nowMs);
+}

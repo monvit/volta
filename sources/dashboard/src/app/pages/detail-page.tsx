@@ -29,7 +29,12 @@ import { computeStats } from "@/lib/stats";
 import { useSelectedAgent } from "@/stores/agent-store";
 import { useBaseUrl } from "@/stores/connection-store";
 import { useSeries, type LiveSeries } from "@/stores/metrics-store";
-import { useDetailSeriesKey, useDetailSeriesSnapshot, useUiActions } from "@/stores/ui-store";
+import {
+  useDetailSeriesAgentId,
+  useDetailSeriesKey,
+  useDetailSeriesSnapshot,
+  useUiActions,
+} from "@/stores/ui-store";
 
 type DetailMode = "live" | "history";
 
@@ -45,13 +50,19 @@ function pointMatchesDevice(deviceId: string | null | undefined, seriesDeviceId:
 
 export function DetailPage() {
   const detailSeriesKey = useDetailSeriesKey();
+  const detailAgentId = useDetailSeriesAgentId();
   const detailSnapshot = useDetailSeriesSnapshot();
   const liveSeries = useSeries()[detailSeriesKey ?? ""];
   const selectedAgent = useSelectedAgent();
   const { setView } = useUiActions();
 
-  const series =
-    liveSeries ?? (detailSnapshot?.key === detailSeriesKey ? detailSnapshot : undefined);
+  const offline = isAgentOffline(selectedAgent);
+  const snapshotMatches =
+    offline &&
+    detailSnapshot != null &&
+    detailSnapshot.key === detailSeriesKey &&
+    detailAgentId === selectedAgent?.id;
+  const series = liveSeries ?? (snapshotMatches ? detailSnapshot : undefined);
 
   if (!series || !selectedAgent) {
     return (
@@ -70,7 +81,7 @@ export function DetailPage() {
 
   return (
     <DetailPageContent
-      key={`${selectedAgent.id}:${series.key}`}
+      key={`${selectedAgent.id}:${series.key}:${offline ? "offline" : "online"}`}
       agent={selectedAgent}
       series={series}
     />
