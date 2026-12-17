@@ -39,7 +39,6 @@ struct FakeGpu {
 
 struct FakeNvmlState {
   std::vector<FakeGpu> gpus;
-  nvmlReturn_t init_result = NVML_SUCCESS;
   int init_calls = 0;
   int shutdown_calls = 0;
 };
@@ -48,13 +47,13 @@ FakeNvmlState* g_fake = nullptr;
 
 FakeGpu* LookupGpu(nvmlDevice_t handle) {
   const auto idx = reinterpret_cast<uintptr_t>(handle);
-  if (idx == 0 || idx > g_fake->gpus.size()) return nullptr;
-  return &g_fake->gpus[idx - 1];
+  return (idx == 0 || idx > g_fake->gpus.size()) ? nullptr
+                                                 : &g_fake->gpus[idx - 1];
 }
 
 nvmlReturn_t FakeInit() {
   ++g_fake->init_calls;
-  return g_fake->init_result;
+  return NVML_SUCCESS;
 }
 
 nvmlReturn_t FakeShutdown() {
@@ -63,14 +62,7 @@ nvmlReturn_t FakeShutdown() {
 }
 
 const char* FakeErrorString(nvmlReturn_t err) {
-  switch (err) {
-    case NVML_SUCCESS:
-      return "Success";
-    case NVML_ERROR_NOT_SUPPORTED:
-      return "Not Supported";
-    default:
-      return "Fake NVML Error";
-  }
+  return err == NVML_SUCCESS ? "Success" : "Fake NVML Error";
 }
 
 nvmlReturn_t FakeDeviceGetCount(unsigned int* count) {
@@ -87,10 +79,9 @@ nvmlReturn_t FakeDeviceGetHandleByIndex(unsigned int index,
 }
 
 nvmlReturn_t FakeDeviceGetPciInfo(nvmlDevice_t device, nvmlPciInfo_t* pci) {
-  FakeGpu* gpu = LookupGpu(device);
-  if (gpu == nullptr) return NVML_ERROR_INVALID_ARGUMENT;
+  auto* gpu = LookupGpu(device);
+  if (!gpu) return NVML_ERROR_INVALID_ARGUMENT;
   if (gpu->fail_pci) return NVML_ERROR_UNKNOWN;
-
   std::memset(pci, 0, sizeof(*pci));
   pci->domain = gpu->domain;
   pci->bus = gpu->bus;
@@ -101,8 +92,8 @@ nvmlReturn_t FakeDeviceGetPciInfo(nvmlDevice_t device, nvmlPciInfo_t* pci) {
 
 nvmlReturn_t FakeDeviceGetPowerUsage(nvmlDevice_t device,
                                      unsigned int* power_mw) {
-  FakeGpu* gpu = LookupGpu(device);
-  if (gpu == nullptr) return NVML_ERROR_INVALID_ARGUMENT;
+  auto* gpu = LookupGpu(device);
+  if (!gpu) return NVML_ERROR_INVALID_ARGUMENT;
   if (gpu->fail_power) return NVML_ERROR_NOT_SUPPORTED;
   *power_mw = gpu->power_mw;
   return NVML_SUCCESS;
@@ -111,57 +102,51 @@ nvmlReturn_t FakeDeviceGetPowerUsage(nvmlDevice_t device,
 nvmlReturn_t FakeDeviceGetTemperature(nvmlDevice_t device,
                                       nvmlTemperatureSensors_t /*sensor*/,
                                       unsigned int* temp_c) {
-  FakeGpu* gpu = LookupGpu(device);
-  if (gpu == nullptr) return NVML_ERROR_INVALID_ARGUMENT;
+  auto* gpu = LookupGpu(device);
+  if (!gpu) return NVML_ERROR_INVALID_ARGUMENT;
   *temp_c = gpu->temp_c;
   return NVML_SUCCESS;
 }
 
 nvmlReturn_t FakeDeviceGetUtilizationRates(nvmlDevice_t device,
                                            nvmlUtilization_t* util) {
-  FakeGpu* gpu = LookupGpu(device);
-  if (gpu == nullptr) return NVML_ERROR_INVALID_ARGUMENT;
-  util->gpu = gpu->util_gpu;
-  util->memory = gpu->util_mem;
+  auto* gpu = LookupGpu(device);
+  if (!gpu) return NVML_ERROR_INVALID_ARGUMENT;
+  *util = {.gpu = gpu->util_gpu, .memory = gpu->util_mem};
   return NVML_SUCCESS;
 }
 
 nvmlReturn_t FakeDeviceGetMemoryInfo(nvmlDevice_t device, nvmlMemory_t* mem) {
-  FakeGpu* gpu = LookupGpu(device);
-  if (gpu == nullptr) return NVML_ERROR_INVALID_ARGUMENT;
-  mem->used = gpu->vram_used;
-  mem->free = 0;
-  mem->total = gpu->vram_used;
+  auto* gpu = LookupGpu(device);
+  if (!gpu) return NVML_ERROR_INVALID_ARGUMENT;
+  *mem = {.total = gpu->vram_used, .free = 0, .used = gpu->vram_used};
   return NVML_SUCCESS;
 }
 
-platform::NvmlApi MakeFakeApi() {
-  platform::NvmlApi api;
-  api.Init = &FakeInit;
-  api.Shutdown = &FakeShutdown;
-  api.ErrorString = &FakeErrorString;
-  api.DeviceGetCount = &FakeDeviceGetCount;
-  api.DeviceGetHandleByIndex = &FakeDeviceGetHandleByIndex;
-  api.DeviceGetPciInfo = &FakeDeviceGetPciInfo;
-  api.DeviceGetPowerUsage = &FakeDeviceGetPowerUsage;
-  api.DeviceGetTemperature = &FakeDeviceGetTemperature;
-  api.DeviceGetUtilizationRates = &FakeDeviceGetUtilizationRates;
-  api.DeviceGetMemoryInfo = &FakeDeviceGetMemoryInfo;
-  return api;
-}
+const platform::NvmlApi kFakeApi = {
+    .Init = &FakeInit,
+    .Shutdown = &FakeShutdown,
+    .ErrorString = &FakeErrorString,
+    .DeviceGetCount = &FakeDeviceGetCount,
+    .DeviceGetHandleByIndex = &FakeDeviceGetHandleByIndex,
+    .DeviceGetPciInfo = &FakeDeviceGetPciInfo,
+    .DeviceGetPowerUsage = &FakeDeviceGetPowerUsage,
+    .DeviceGetTemperature = &FakeDeviceGetTemperature,
+    .DeviceGetUtilizationRates = &FakeDeviceGetUtilizationRates,
+    .DeviceGetMemoryInfo = &FakeDeviceGetMemoryInfo,
+};
 
 class NvmlCollectorTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    state_ = FakeNvmlState{};
+    state_ = {};
     g_fake = &state_;
-    api_ = MakeFakeApi();
   }
 
   void TearDown() override { g_fake = nullptr; }
 
   FakeNvmlState state_;
-  platform::NvmlApi api_;
+  platform::NvmlApi api_ = kFakeApi;
 };
 
 TEST_F(NvmlCollectorTest, ZeroGpusDisablesCollectorAndShutsDownNvml) {

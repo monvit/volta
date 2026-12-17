@@ -30,7 +30,6 @@ class NvmlCollector final : public RegisteredCollector<NvmlCollector> {
   struct GpuDevice {
     nvmlDevice_t handle = nullptr;
     GpuID id;
-    unsigned int index = 0;
   };
 
   void Shutdown();
