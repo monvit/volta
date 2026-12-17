@@ -120,6 +120,56 @@ func TestDeviceIDString(t *testing.T) {
 	}
 }
 
+func TestBuildMetricsQueryDeviceID(t *testing.T) {
+	mt := int16(pbt.MetricType_METRIC_TYPE_GPU_POWER)
+	gpu := "gpu:0000:02:00.0"
+	q, args := buildMetricsQuery(QueryOptions{
+		AgentID:    "agent-1",
+		MetricType: &mt,
+		DeviceID:   &gpu,
+		From:       time.Unix(10, 0),
+		To:         time.Unix(20, 0),
+		Limit:      100,
+	})
+	if len(args) != 5 || args[3] != mt || args[4] != gpu {
+		t.Fatalf("unexpected args: %+v", args)
+	}
+	if !containsAll(q, "metric_type = $4", "device_id = $5") {
+		t.Fatalf("unexpected query: %s", q)
+	}
+
+	sys := "system"
+	qSys, argsSys := buildMetricsQuery(QueryOptions{
+		AgentID:  "agent-1",
+		DeviceID: &sys,
+		From:     time.Unix(10, 0),
+		To:       time.Unix(20, 0),
+		Limit:    100,
+	})
+	if len(argsSys) != 3 {
+		t.Fatalf("unexpected system args: %+v", argsSys)
+	}
+	if !containsAll(qSys, "device_id IS NULL OR device_id = '' OR device_id = 'system'") {
+		t.Fatalf("unexpected system query: %s", qSys)
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		found := false
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
 func strptr(s string) *string {
 	return &s
 }
