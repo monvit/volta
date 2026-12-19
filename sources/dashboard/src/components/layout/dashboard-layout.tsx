@@ -200,12 +200,11 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
             >
               <ListIcon className="size-5" />
             </Drawer.Trigger>
-            <h1 className="min-w-0 truncate font-heading text-sm font-medium">{VIEW_TITLE[view]}</h1>
+            <h1 className="min-w-0 truncate font-heading text-sm font-medium">
+              {VIEW_TITLE[view]}
+            </h1>
             {selectedAgentId && (
-              <Badge
-                variant="outline"
-                className="min-w-0 shrink max-w-32 font-mono sm:max-w-none"
-              >
+              <Badge variant="outline" className="min-w-0 shrink max-w-32 font-mono sm:max-w-none">
                 <span className="truncate" title={selectedAgentId}>
                   {selectedAgentId}
                 </span>
