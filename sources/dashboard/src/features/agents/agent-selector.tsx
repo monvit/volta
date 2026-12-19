@@ -18,7 +18,7 @@ function toneForStatus(status: AgentStatus) {
   }
 }
 
-export function AgentSelector() {
+export function AgentSelector({ onAgentSelect }: { onAgentSelect?: () => void }) {
   const agents = useAgents();
   const selectedId = useSelectedAgentId();
   const { selectAgent } = useAgentActions();
@@ -51,7 +51,10 @@ export function AgentSelector() {
             <button
               key={agent.id}
               type="button"
-              onClick={() => selectAgent(agent.id)}
+              onClick={() => {
+                selectAgent(agent.id);
+                onAgentSelect?.();
+              }}
               className={cn(
                 "flex items-center gap-2 px-2 py-1.5 text-left text-xs transition-colors",
                 active
