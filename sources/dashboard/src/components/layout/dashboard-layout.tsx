@@ -23,7 +23,6 @@ import { useBaseUrl, useConnectionActions } from "@/stores/connection-store";
 import { useStreamStatus, type StreamStatus } from "@/stores/metrics-store";
 import { useSidebarCollapsed, useUiActions, useView, type View } from "@/stores/ui-store";
 
-const MOBILE_SIDEBAR_TRIGGER_ID = "mobile-sidebar-trigger";
 const MD_UP_QUERY = "(min-width: 48rem)";
 
 const VIEW_TITLE: Record<View, string> = {
@@ -185,16 +184,10 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
     <div className="flex h-dvh overflow-hidden bg-background text-foreground">
       <Sidebar />
 
-      <Drawer.Root
-        open={mobileOpen}
-        onOpenChange={setMobileOpen}
-        swipeDirection="left"
-        triggerId={MOBILE_SIDEBAR_TRIGGER_ID}
-      >
+      <Drawer.Root open={mobileOpen} onOpenChange={setMobileOpen} swipeDirection="left">
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4 md:px-6">
             <Drawer.Trigger
-              id={MOBILE_SIDEBAR_TRIGGER_ID}
               className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }), "md:hidden")}
               aria-label="Open navigation menu"
             >
