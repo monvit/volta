@@ -118,19 +118,27 @@ void Scheduler::Run(std::stop_token external_stop) {
 
 std::string Scheduler::DescribeKey(const BufferKey& key) {
   std::ostringstream out;
-  if (key.pci_domain || key.pci_bus || key.pci_device || key.pci_function) {
-    out << "gpu=" << key.pci_domain << ':' << static_cast<int>(key.pci_bus)
-        << ':' << static_cast<int>(key.pci_device) << '.'
-        << static_cast<int>(key.pci_function);
-  } else if (key.socket_index || key.core_index) {
-    out << "cpu=" << static_cast<int>(key.socket_index) << "/"
-        << key.core_index;
-  } else if (key.ifindex) {
-    out << "net_ifindex=" << key.ifindex;
-  } else if (key.disk_major || key.disk_minor) {
-    out << "disk=" << key.disk_major << ':' << key.disk_minor;
-  } else {
-    out << "system";
+  switch (key.metric_type) {
+    case 100 ... 199:
+      if (key.metric_type == METRIC_TYPE_CPU_UTILIZATION)
+        out << "system";
+      else
+        out << "cpu=" << static_cast<int>(key.socket_index) << "/"
+            << key.core_index;
+      break;
+    case 200 ... 299:
+      out << "gpu=" << key.pci_domain << ':' << static_cast<int>(key.pci_bus)
+          << ':' << static_cast<int>(key.pci_device) << '.'
+          << static_cast<int>(key.pci_function);
+      break;
+    case 400 ... 499:
+      out << "disk=" << key.disk_major << ':' << key.disk_minor;
+      break;
+    case 500 ... 599:
+      out << "net_ifindex=" << key.ifindex;
+      break;
+    default:
+      out << "system";
   }
   return out.str();
 }

@@ -24,13 +24,16 @@ import {
 import { AgentSelect } from "@/features/agents/agent-select";
 import { MultiMetricAnalysis } from "@/features/analysis/multi-metric-analysis";
 import { agentHasFriendlyName, agentTooltip, disambiguatedAgentLabels } from "@/lib/agents";
-import { buildEnergyBaselines, downloadAnalysisReport } from "@/lib/analysis";
+import {
+  buildEnergyBaselines,
+  downloadAnalysisReport,
+  formatAnalysisDeviceId,
+} from "@/lib/analysis";
 import {
   alignOnX,
   COMMON_COMPARE_METRICS,
   COMPARISON_COLORS,
   fromDatetimeLocalValue,
-  parseMetricPoints,
   toDatetimeLocalValue,
   toRelativeElapsed,
   toRFC3339,
@@ -41,12 +44,14 @@ import {
   buildComparePayload,
   comparisonPayload,
   finiteRange,
+  groupMetricPointsByDevice,
   multiWindowFromPreset,
   presetTimeShift,
   presetTodayVsYesterday,
   WINDOW_MS,
   windowRangeMs,
 } from "@/lib/compare-runs";
+import { formatGpuTitle, indexGpuGroups } from "@/lib/gpu-groups";
 import { formatMetricValue, getMetricMeta, isPowerMetric } from "@/lib/metrics";
 import { cn } from "@/lib/utils";
 import { MetricType } from "@/proto/gen/types/metric_pb";
@@ -65,6 +70,7 @@ interface OverlayWindow {
   to: number;
   label: string;
   color: string;
+  deviceId?: string;
 }
 
 function DateRangeFields({
@@ -113,6 +119,7 @@ export function ComparePage() {
 
   const [metricType, setMetricType] = useState<MetricType>(MetricType.CPU_POWER_PACKAGE);
   const [agentId, setAgentId] = useState<string>(selectedAgentId ?? "");
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
   const [multiAgents, setMultiAgents] = useState<string[]>(() =>
     agents.slice(0, 2).map((a) => a.id),
   );
@@ -155,6 +162,35 @@ export function ComparePage() {
   const sigmaValid = Number.isFinite(sigma) && sigma > 0;
   const optionsValid = sigmaValid && kValid;
 
+  const gpuByDeviceId = useMemo(() => indexGpuGroups(Object.values(liveSeries)), [liveSeries]);
+
+  const formatDeviceTag = useCallback(
+    (deviceId: string, fallback?: string) => {
+      const gpu = gpuByDeviceId.get(deviceId);
+      return (
+        (gpu && formatGpuTitle(gpu)) ?? formatAnalysisDeviceId(deviceId) ?? fallback ?? deviceId
+      );
+    },
+    [gpuByDeviceId],
+  );
+
+  const deviceOptions = useMemo(() => {
+    if (agentId !== selectedAgentId) return [];
+    const devices = new Map<string, string>();
+    for (const s of Object.values(liveSeries)) {
+      if (s.type !== metricType || devices.has(s.deviceId)) continue;
+      devices.set(s.deviceId, formatDeviceTag(s.deviceId, s.deviceLabel));
+    }
+    return [...devices.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([value, label]) => ({ value, label }));
+  }, [agentId, formatDeviceTag, liveSeries, metricType, selectedAgentId]);
+
+  const showDeviceSelect = mode === "time-shift" && deviceOptions.length > 1;
+  const activeDeviceId = deviceOptions.some((d) => d.value === selectedDeviceId)
+    ? selectedDeviceId
+    : (deviceOptions[0]?.value ?? "");
+  const deviceFilter = deviceOptions.length > 1 && activeDeviceId ? activeDeviceId : undefined;
   const agentLabels = useMemo(() => disambiguatedAgentLabels(agents), [agents]);
 
   useEffect(() => {
@@ -266,6 +302,8 @@ export function ComparePage() {
                 sigma,
                 "baseline",
                 spec.edsK,
+                undefined,
+                firstWindow.deviceId,
               ),
             );
             results.push(first);
@@ -284,6 +322,7 @@ export function ComparePage() {
                     "comparison",
                     spec.edsK,
                     baselines,
+                    window.deviceId,
                   ),
                 ),
               );
@@ -295,7 +334,15 @@ export function ComparePage() {
                   runAnalysis(
                     baseUrl,
                     window.agentId,
-                    buildComparePayload(window.from, window.to, metricType, sigma),
+                    buildComparePayload(
+                      window.from,
+                      window.to,
+                      metricType,
+                      sigma,
+                      undefined,
+                      undefined,
+                      window.deviceId,
+                    ),
                   ),
                 ),
               )),
@@ -323,31 +370,48 @@ export function ComparePage() {
               from: toRFC3339(window.from),
               to: toRFC3339(window.to),
               metricType,
+              deviceId: window.deviceId,
               limit: METRICS_LIMIT,
             }),
           ),
         );
-        const raw = points.map(parseMetricPoints);
-        if (raw.some((series) => series.length < 2)) {
+
+        const groupedByWindow = points.map((windowPoints) =>
+          groupMetricPointsByDevice(windowPoints).filter((g) => g.points.length >= 2),
+        );
+        if (groupedByWindow.some((groups) => groups.length === 0)) {
           setError(spec.shortMessage);
           clearResults();
           await analysisPromise;
           return;
         }
 
-        const slices =
-          spec.align === "elapsed"
-            ? raw.map((series, index) => toRelativeElapsed(series, spec.windows[index].from))
-            : raw.map((series) => ({
-                xs: series.map((point) => point.tMs / 1000),
-                ys: series.map((point) => point.value),
-              }));
-        const aligned = alignOnX(slices);
+        const hasMultiDevice = groupedByWindow.some((groups) => groups.length > 1);
+        const expanded = groupedByWindow.flatMap((groups, winIndex) => {
+          const window = spec.windows[winIndex];
+          return groups.map((group) => ({
+            label: hasMultiDevice
+              ? `${window.label} · ${formatDeviceTag(group.deviceId)}`
+              : window.label,
+            color: window.color,
+            slice:
+              spec.align === "elapsed"
+                ? toRelativeElapsed(group.points, window.from)
+                : {
+                    xs: group.points.map((point) => point.tMs / 1000),
+                    ys: group.points.map((point) => point.value),
+                  },
+          }));
+        });
+
+        const aligned = alignOnX(expanded.map((entry) => entry.slice));
         setChartX(aligned.x);
         setChartSeries(
           aligned.ys.map((values, index) => ({
-            label: spec.windows[index].label,
-            color: spec.windows[index].color,
+            label: expanded[index].label,
+            color: hasMultiDevice
+              ? COMPARISON_COLORS[index % COMPARISON_COLORS.length]
+              : expanded[index].color,
             values,
           })),
         );
@@ -374,7 +438,7 @@ export function ComparePage() {
         setLoading(false);
       }
     },
-    [baseUrl, clearResults, metricType, sigma],
+    [baseUrl, clearResults, formatDeviceTag, metricType, sigma],
   );
 
   const runTimeShiftCompareAndAnalyze = useCallback(async () => {
@@ -405,6 +469,7 @@ export function ComparePage() {
           to: a.to,
           label: "Window A (Baseline)",
           color: COMPARISON_COLORS[0],
+          deviceId: deviceFilter,
         },
         {
           agentId,
@@ -412,6 +477,7 @@ export function ComparePage() {
           to: b.to,
           label: "Window B (Comparison)",
           color: COMPARISON_COLORS[1],
+          deviceId: deviceFilter,
         },
       ],
       align: "elapsed",
@@ -429,6 +495,7 @@ export function ComparePage() {
     winATo,
     winBFrom,
     winBTo,
+    deviceFilter,
     isPower,
     kValue,
     runOverlay,
@@ -506,6 +573,8 @@ export function ComparePage() {
           sigma,
           "baseline",
           edsK,
+          undefined,
+          deviceFilter,
         );
         const baselines = isPower
           ? buildEnergyBaselines(
@@ -525,6 +594,7 @@ export function ComparePage() {
               "comparison",
               edsK,
               baselines,
+              deviceFilter,
             ),
           },
         ];
@@ -577,6 +647,7 @@ export function ComparePage() {
     winATo,
     winBFrom,
     winBTo,
+    deviceFilter,
     isPower,
     kValue,
     baseUrl,
@@ -635,7 +706,13 @@ export function ComparePage() {
       ) : (
         <>
           <Card className="gap-4 p-4">
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              className={
+                showDeviceSelect && showKInput
+                  ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
+                  : "grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
+              }
+            >
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="compare-metric">Metric</Label>
                 <Select
@@ -668,6 +745,30 @@ export function ComparePage() {
                     labels={agentLabels}
                     onValueChange={setAgentId}
                   />
+                </div>
+              )}
+
+              {showDeviceSelect && (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="compare-device">Device</Label>
+                  <Select
+                    value={activeDeviceId}
+                    items={deviceOptions}
+                    onValueChange={(value) => {
+                      if (value != null) setSelectedDeviceId(value);
+                    }}
+                  >
+                    <SelectTrigger id="compare-device" className="font-mono">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {deviceOptions.map((item) => (
+                        <SelectItem key={item.value} value={item.value} className="font-mono">
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               )}
 

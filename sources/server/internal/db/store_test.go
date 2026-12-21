@@ -1,6 +1,7 @@
 package db
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -117,6 +118,39 @@ func TestDeviceIDString(t *testing.T) {
 				t.Errorf("expected %q, got %v", *tc.want, got)
 			}
 		})
+	}
+}
+
+func TestBuildMetricsQueryDeviceID(t *testing.T) {
+	mt := int16(pbt.MetricType_METRIC_TYPE_GPU_POWER)
+	gpu := "gpu:0000:02:00.0"
+	q, args := buildMetricsQuery(QueryOptions{
+		AgentID:    "agent-1",
+		MetricType: &mt,
+		DeviceID:   strptr(gpu),
+		From:       time.Unix(10, 0),
+		To:         time.Unix(20, 0),
+		Limit:      100,
+	})
+	if len(args) != 5 || args[3] != mt || args[4] != gpu {
+		t.Fatalf("unexpected args: %+v", args)
+	}
+	if !strings.Contains(q, "metric_type = $4") || !strings.Contains(q, "device_id = $5") {
+		t.Fatalf("unexpected query: %s", q)
+	}
+
+	qSys, argsSys := buildMetricsQuery(QueryOptions{
+		AgentID:  "agent-1",
+		DeviceID: strptr("system"),
+		From:     time.Unix(10, 0),
+		To:       time.Unix(20, 0),
+		Limit:    100,
+	})
+	if len(argsSys) != 3 {
+		t.Fatalf("unexpected system args: %+v", argsSys)
+	}
+	if !strings.Contains(qSys, "device_id IS NULL OR device_id = '' OR device_id = 'system'") {
+		t.Fatalf("unexpected system query: %s", qSys)
 	}
 }
 
