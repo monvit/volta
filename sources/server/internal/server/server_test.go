@@ -24,6 +24,7 @@ type fakeConnectStream struct {
 	sentMsg []*pbt.ControlMessage
 	idx     int
 	onEOF   func()
+	block   <-chan struct{}
 }
 
 func (f *fakeConnectStream) Context() context.Context { return f.ctx }
@@ -35,6 +36,9 @@ func (f *fakeConnectStream) Send(msg *pbt.ControlMessage) error {
 
 func (f *fakeConnectStream) Recv() (*pbt.ControlMessage, error) {
 	if f.idx >= len(f.recvMsg) {
+		if f.block != nil {
+			<-f.block
+		}
 		if f.onEOF != nil {
 			f.onEOF()
 		}
@@ -146,8 +150,13 @@ func TestConnectSlowDisconnectDoesNotCloseReconnectedSubscriber(t *testing.T) {
 	bus := eventbus.New()
 	touchStarted := make(chan struct{})
 	releaseTouch := make(chan struct{})
+	var touchOnce bool
 	store := &fakeAgentStore{
 		onTouch: func(_ context.Context, _ string) {
+			if touchOnce {
+				return
+			}
+			touchOnce = true
 			close(touchStarted)
 			<-releaseTouch
 		},
@@ -176,17 +185,44 @@ func TestConnectSlowDisconnectDoesNotCloseReconnectedSubscriber(t *testing.T) {
 		t.Fatalf("expected old subscriber closed before TouchAgentLastSeen")
 	}
 
-	// Simulate reconnect subscriber arriving while old disconnect is still blocked in DB.
+	// Reconnect while the old disconnect is still blocked in TouchAgentLastSeen.
+	hold2 := make(chan struct{})
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	stream2 := &fakeConnectStream{
+		ctx:     metadata.NewIncomingContext(ctx2, metadata.Pairs("agent-id", id)),
+		cancel:  cancel2,
+		recvMsg: []*pbt.ControlMessage{{Type: pbt.MessageType_MESSAGE_ID}},
+		block:   hold2,
+	}
+	done2 := make(chan error, 1)
+	go func() { done2 <- srv.Connect(stream2) }()
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && reg.Get(id) == nil {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if reg.Get(id) == nil {
+		t.Fatalf("expected reconnected session to become active")
+	}
+
 	newSub := bus.Subscribe(id)
 	close(releaseTouch)
 	<-done1
 
+	if reg.Get(id) == nil {
+		t.Fatalf("slow disconnect removed the reconnected session")
+	}
 	select {
 	case <-newSub.Ch():
 		t.Fatalf("slow disconnect closed reconnected subscriber")
 	default:
 	}
+
+	close(hold2)
+	<-done2
 }
+
 func TestHandshakeBackwardCompatibleWithoutAgentHello(t *testing.T) {
 	reg := &registry.AgentRegistry{}
 	srv := &GRPCServer{registry: reg, bus: eventbus.New()}

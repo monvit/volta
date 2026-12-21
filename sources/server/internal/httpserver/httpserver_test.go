@@ -388,6 +388,14 @@ func TestPatchAgentAliasOfflineStatusAndValidation(t *testing.T) {
 	if recovered.Alias != "pinned" || recovered.Hostname != "fresh-host" || recovered.Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED {
 		t.Fatalf("unexpected recovered agent: %+v", recovered)
 	}
+
+	// 7. Database disabled returns 503.
+	server.store = nil
+	res = httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodPatch, "/api/agents/agent-1", strings.NewReader(`{"alias":"foo"}`)))
+	if res.Code != http.StatusServiceUnavailable {
+		t.Errorf("db disabled: got %d, want 503", res.Code)
+	}
 }
 
 func TestAgentMetricsPerSeriesLimitQueryParam(t *testing.T) {
@@ -497,6 +505,11 @@ func TestHandleAgentSeries(t *testing.T) {
 	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/series?from=2025-01-01T11:00:00Z&to=2025-01-01T12:00:00Z", nil))
 	if res.Code != http.StatusOK || strings.TrimSpace(res.Body.String()) != `{"series":[{"metric_type":103},{"metric_type":201,"device_id":"gpu:0000:01:00.0"}]}` {
 		t.Fatalf("series payload: status=%d body=%q", res.Code, res.Body.String())
+	}
+	wantFrom := time.Date(2025, 1, 1, 11, 0, 0, 0, time.UTC)
+	wantTo := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	if store.query.AgentID != agentID || !store.query.From.Equal(wantFrom) || !store.query.To.Equal(wantTo) {
+		t.Fatalf("series query forwarded %+v", store.query)
 	}
 
 	// Invalid UUID and inverted range return 400.
