@@ -102,20 +102,21 @@ func TestAnalysisRoutesForwardOptionsAndMetrics(t *testing.T) {
 			}))
 			defer sidecar.Close()
 
+			const agentID = "11111111-1111-1111-1111-111111111111"
 			store := &testMetricStore{points: []dbstore.Point{
 				{TS: time.Unix(1, 0), MetricType: int16(pbt.MetricType_METRIC_TYPE_CPU_UTILIZATION), Value: 42},
 				{TS: time.Unix(2, 0), MetricType: int16(pbt.MetricType_METRIC_TYPE_CPU_TEMPERATURE), Value: 55},
 			}}
 			server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(true, sidecar.URL, time.Second, 100), nil)
 			server.store = store
-			request := httptest.NewRequest(http.MethodPost, "/api/agents/agent-1/"+route, strings.NewReader(`{"metric_types":[103],"sma_period":3,"ema_period":5}`))
+			request := httptest.NewRequest(http.MethodPost, "/api/agents/"+agentID+"/"+route, strings.NewReader(`{"metric_types":[103],"sma_period":3,"ema_period":5}`))
 			response := httptest.NewRecorder()
 			server.ServeHTTP(response, request)
 
 			if response.Code != http.StatusOK {
 				t.Fatalf("status %d: %s", response.Code, response.Body)
 			}
-			if store.query.AgentID != "agent-1" || store.query.Limit != 100 || !store.query.Newest {
+			if store.query.AgentID != agentID || store.query.Limit != 100 || !store.query.Newest {
 				t.Errorf("unexpected query: %+v", store.query)
 			}
 			if len(store.query.MetricTypes) != 1 || store.query.MetricTypes[0] != int16(pbt.MetricType_METRIC_TYPE_CPU_UTILIZATION) {
@@ -141,6 +142,7 @@ func TestAnalysisRoutesForwardOptionsAndMetrics(t *testing.T) {
 }
 
 func TestAnalysisRoutesValidatePeriods(t *testing.T) {
+	const agentID = "11111111-1111-1111-1111-111111111111"
 	store := &testMetricStore{}
 	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(true, "http://localhost:8000", time.Second, 100), nil)
 	server.store = store
@@ -155,19 +157,25 @@ func TestAnalysisRoutesValidatePeriods(t *testing.T) {
 			`{"energy_baselines":{"METRIC_TYPE_GPU_POWER@gpu:0":{"energy_j":0,"duration_sec":1}}}`,
 		} {
 			response := httptest.NewRecorder()
-			server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/agents/1/"+route, strings.NewReader(body)))
+			server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/agents/"+agentID+"/"+route, strings.NewReader(body)))
 			if response.Code != http.StatusBadRequest {
 				t.Errorf("%s %s: got %d, want 400", route, body, response.Code)
 			}
+		}
+		badID := httptest.NewRecorder()
+		server.ServeHTTP(badID, httptest.NewRequest(http.MethodPost, "/api/agents/not-a-uuid/"+route, strings.NewReader(`{}`)))
+		if badID.Code != http.StatusBadRequest {
+			t.Errorf("%s bad uuid: got %d, want 400", route, badID.Code)
 		}
 	}
 }
 
 func TestAnalyzeRejectsPairWithoutSeriesKey(t *testing.T) {
+	const agentID = "11111111-1111-1111-1111-111111111111"
 	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(true, "http://localhost:8000", time.Second, 10), nil)
 	server.store = &testMetricStore{}
 	response := httptest.NewRecorder()
-	server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/agents/agent-1/analyze", strings.NewReader(`{"pairs":[["cpu","power"]]}`)))
+	server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/agents/"+agentID+"/analyze", strings.NewReader(`{"pairs":[["cpu","power"]]}`)))
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("got status %d, want 400", response.Code)
 	}
@@ -377,24 +385,46 @@ func TestPatchAgentAliasOfflineStatusAndValidation(t *testing.T) {
 }
 
 func TestAgentMetricsPerSeriesLimitQueryParam(t *testing.T) {
+	const agentID = "11111111-1111-1111-1111-111111111111"
 	store := &testMetricStore{}
 	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
 	server.store = store
 
 	res := httptest.NewRecorder()
-	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/agent-1/metrics?per_series_limit=60&newest=true", nil))
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/metrics?per_series_limit=60&newest=true", nil))
 	if res.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", res.Code, res.Body.String())
 	}
 	if store.query.PerSeriesLimit != 60 || store.query.Limit != 0 || !store.query.Newest {
 		t.Errorf("unexpected query opts: %+v", store.query)
 	}
+	if got := strings.TrimSpace(res.Body.String()); got != `{"points":[]}` {
+		t.Errorf("expected empty array JSON, got %q", got)
+	}
 
-	for _, bad := range []string{"0", "-5", "abc", "501"} {
+	// Only `to` specified in the past must default `from` to `to - 1h`.
+	toOnly := httptest.NewRecorder()
+	server.ServeHTTP(toOnly, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/metrics?to=2025-01-01T12:00:00Z", nil))
+	if toOnly.Code != http.StatusOK {
+		t.Fatalf("to-only: status %d: %s", toOnly.Code, toOnly.Body.String())
+	}
+	wantTo := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	if !store.query.To.Equal(wantTo) || !store.query.From.Equal(wantTo.Add(-time.Hour)) {
+		t.Errorf("unexpected to-only range: from=%v to=%v", store.query.From, store.query.To)
+	}
+
+	for _, bad := range []string{
+		"/api/agents/not-a-uuid/metrics",
+		"/api/agents/" + agentID + "/metrics?from=2025-01-01T13:00:00Z&to=2025-01-01T12:00:00Z",
+		"/api/agents/" + agentID + "/metrics?per_series_limit=0",
+		"/api/agents/" + agentID + "/metrics?per_series_limit=-5",
+		"/api/agents/" + agentID + "/metrics?per_series_limit=abc",
+		"/api/agents/" + agentID + "/metrics?per_series_limit=501",
+	} {
 		badRes := httptest.NewRecorder()
-		server.ServeHTTP(badRes, httptest.NewRequest(http.MethodGet, "/api/agents/agent-1/metrics?per_series_limit="+bad, nil))
+		server.ServeHTTP(badRes, httptest.NewRequest(http.MethodGet, bad, nil))
 		if badRes.Code != http.StatusBadRequest {
-			t.Errorf("per_series_limit=%s: expected 400, got %d", bad, badRes.Code)
+			t.Errorf("%s: expected 400, got %d", bad, badRes.Code)
 		}
 	}
 }

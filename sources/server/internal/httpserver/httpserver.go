@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -307,10 +308,18 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 	}
 
 	agentID := chi.URLParam(r, "id")
+	if _, err := uuid.Parse(agentID); err != nil {
+		http.Error(w, "invalid agent id", http.StatusBadRequest)
+		return
+	}
 
 	from, to, err := parseTimeRange(r)
 	if err != nil {
 		http.Error(w, "invalid from/to timestamps", http.StatusBadRequest)
+		return
+	}
+	if from.After(to) {
+		http.Error(w, "from must be before or equal to to", http.StatusBadRequest)
 		return
 	}
 
@@ -372,10 +381,17 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 		Newest:         newest,
 		PerSeriesLimit: perSeriesLimit,
 	})
+	if errors.Is(err, dbstore.ErrInvalidAgentID) {
+		http.Error(w, "invalid agent id", http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		logger.Error("db query failed: %v", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
+	}
+	if points == nil {
+		points = []dbstore.Point{}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"points": points})
@@ -413,6 +429,12 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 	}
 	if !s.analyzer.Enabled() {
 		http.Error(w, "analysis is disabled", http.StatusServiceUnavailable)
+		return
+	}
+
+	agentID := chi.URLParam(r, "id")
+	if _, err := uuid.Parse(agentID); err != nil {
+		http.Error(w, "invalid agent id", http.StatusBadRequest)
 		return
 	}
 
@@ -507,7 +529,7 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 
 	limit := s.analyzer.MaxRows()
 	points, err := s.store.Query(r.Context(), dbstore.QueryOptions{
-		AgentID:     chi.URLParam(r, "id"),
+		AgentID:     agentID,
 		MetricTypes: payload.MetricTypes,
 		DeviceID:    filterDeviceID,
 		Series:      series,
@@ -721,22 +743,21 @@ func parseTimeRange(r *http.Request) (time.Time, time.Time, error) {
 
 func parseTimeRangeValues(fromValues, toValues []string) (time.Time, time.Time, error) {
 	to := time.Now()
-	from := to.Add(-time.Hour)
-
-	for _, v := range fromValues {
-		t, err := time.Parse(time.RFC3339Nano, v)
-		if err != nil {
-			return time.Time{}, time.Time{}, err
-		}
-		from = t
-	}
-
 	for _, v := range toValues {
 		t, err := time.Parse(time.RFC3339Nano, v)
 		if err != nil {
 			return time.Time{}, time.Time{}, err
 		}
 		to = t
+	}
+
+	from := to.Add(-time.Hour)
+	for _, v := range fromValues {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+		from = t
 	}
 
 	return from.UTC(), to.UTC(), nil

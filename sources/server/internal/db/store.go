@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -285,7 +286,12 @@ type QueryOptions struct {
 	PerSeriesLimit int
 }
 
+var ErrInvalidAgentID = errors.New("db: invalid agent id")
+
 func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
+	if _, err := uuid.Parse(o.AgentID); err != nil {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidAgentID, o.AgentID)
+	}
 	if o.Limit <= 0 || o.Limit > maxQueryLimit {
 		o.Limit = maxQueryLimit
 	}
@@ -297,7 +303,7 @@ func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
 	}
 	defer rows.Close()
 
-	var out []Point
+	out := make([]Point, 0)
 	for rows.Next() {
 		var p Point
 		if err := rows.Scan(&p.TS, &p.AgentID, &p.MetricType, &p.DeviceID, &p.Value); err != nil {
