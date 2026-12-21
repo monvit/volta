@@ -33,11 +33,17 @@ class NvmlCollector final : public RegisteredCollector<NvmlCollector> {
 
   void Shutdown();
 
-  std::vector<MetricType> requested_metrics_;
   std::vector<GpuDevice> devices_;
 
   const platform::NvmlApi* nvml_ = nullptr;
   bool initialized_ = false;
+
+  bool want_power_ = false;
+  bool want_temp_ = false;
+  bool want_util_ = false;
+  bool want_mem_util_ = false;
+  bool want_vram_ = false;
+  bool want_anything_ = false;
 };
 
 }  // namespace collectors

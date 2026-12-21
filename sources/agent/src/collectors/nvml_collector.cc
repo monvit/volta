@@ -46,12 +46,30 @@ void NvmlCollector::Shutdown() {
     nvml_ = nullptr;
     platform::UnloadNvml();
   }
+  want_power_ = false;
+  want_temp_ = false;
+  want_util_ = false;
+  want_mem_util_ = false;
+  want_vram_ = false;
+  want_anything_ = false;
 }
 
 bool NvmlCollector::Start(const std::vector<MetricType>& metrics) {
   Shutdown();
-  requested_metrics_ = metrics;
-  if (requested_metrics_.empty()) return false;
+
+  const auto needs = [metrics](MetricType type) {
+    return std::find(metrics.begin(), metrics.end(), type) != metrics.end();
+  };
+
+  want_power_ = needs(MetricType::METRIC_TYPE_GPU_POWER);
+  want_temp_ = needs(MetricType::METRIC_TYPE_GPU_TEMPERATURE);
+  want_util_ = needs(MetricType::METRIC_TYPE_GPU_UTILIZATION);
+  want_mem_util_ = needs(MetricType::METRIC_TYPE_GPU_SHARED_MEMORY_UTILIZATION);
+  want_vram_ = needs(MetricType::METRIC_TYPE_GPU_VRAM_USED);
+  want_anything_ =
+      want_power_ || want_temp_ || want_util_ || want_mem_util_ || want_vram_;
+
+  if (!want_anything_) return false;
 
   auto log = [&]<typename... Args>(logging::LogLevel level,
                                    std::format_string<Args...> fmt,
@@ -130,27 +148,15 @@ bool NvmlCollector::Start(const std::vector<MetricType>& metrics) {
 }
 
 void NvmlCollector::Collect(std::vector<Metric>& metrics) {
-  if (!initialized_ || requested_metrics_.empty() || devices_.empty()) return;
+  if (!want_anything_) return;
 
   const auto& nvml = *nvml_;
   const auto now = std::chrono::system_clock::now().time_since_epoch().count();
 
-  const auto needs = [&](MetricType type) {
-    return std::find(requested_metrics_.begin(), requested_metrics_.end(),
-                     type) != requested_metrics_.end();
-  };
-
-  const bool want_power = needs(MetricType::METRIC_TYPE_GPU_POWER);
-  const bool want_temp = needs(MetricType::METRIC_TYPE_GPU_TEMPERATURE);
-  const bool want_util = needs(MetricType::METRIC_TYPE_GPU_UTILIZATION);
-  const bool want_mem_util =
-      needs(MetricType::METRIC_TYPE_GPU_SHARED_MEMORY_UTILIZATION);
-  const bool want_vram = needs(MetricType::METRIC_TYPE_GPU_VRAM_USED);
-
   for (const auto& device : devices_) {
     const std::optional<DeviceId> dev_id = device.id;
 
-    if (want_power) {
+    if (want_power_) {
       unsigned int power_mw = 0;
       if (nvml.DeviceGetPowerUsage(device.handle, &power_mw) == NVML_SUCCESS) {
         metrics.push_back({MetricType::METRIC_TYPE_GPU_POWER, dev_id,
@@ -158,7 +164,7 @@ void NvmlCollector::Collect(std::vector<Metric>& metrics) {
       }
     }
 
-    if (want_temp) {
+    if (want_temp_) {
       unsigned int temp_c = 0;
       if (nvml.DeviceGetTemperature(device.handle, NVML_TEMPERATURE_GPU,
                                     &temp_c) == NVML_SUCCESS) {
@@ -167,15 +173,15 @@ void NvmlCollector::Collect(std::vector<Metric>& metrics) {
       }
     }
 
-    if (want_util || want_mem_util) {
+    if (want_util_ || want_mem_util_) {
       nvmlUtilization_t util{};
       if (nvml.DeviceGetUtilizationRates(device.handle, &util) ==
           NVML_SUCCESS) {
-        if (want_util) {
+        if (want_util_) {
           metrics.push_back({MetricType::METRIC_TYPE_GPU_UTILIZATION, dev_id,
                              static_cast<double>(util.gpu), now});
         }
-        if (want_mem_util) {
+        if (want_mem_util_) {
           metrics.push_back(
               {MetricType::METRIC_TYPE_GPU_SHARED_MEMORY_UTILIZATION, dev_id,
                static_cast<double>(util.memory), now});
@@ -183,7 +189,7 @@ void NvmlCollector::Collect(std::vector<Metric>& metrics) {
       }
     }
 
-    if (want_vram) {
+    if (want_vram_) {
       nvmlMemory_t memory{};
       if (nvml.DeviceGetMemoryInfo(device.handle, &memory) == NVML_SUCCESS) {
         metrics.push_back({MetricType::METRIC_TYPE_GPU_VRAM_USED, dev_id,
