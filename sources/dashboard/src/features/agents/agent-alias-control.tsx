@@ -83,10 +83,23 @@ function AgentAliasEditor({ agent }: { agent: Agent }) {
           aria-label="Edit selected agent alias"
           className="h-7 w-40 px-2 text-xs sm:w-48"
         />
-        <Button type="submit" size="icon-xs" variant="secondary" disabled={saving} aria-label="Save alias">
+        <Button
+          type="submit"
+          size="icon-xs"
+          variant="secondary"
+          disabled={saving}
+          aria-label="Save alias"
+        >
           <CheckIcon className="size-3.5" />
         </Button>
-        <Button type="button" size="icon-xs" variant="ghost" disabled={saving} onClick={cancelEdit} aria-label="Cancel rename">
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          disabled={saving}
+          onClick={cancelEdit}
+          aria-label="Cancel rename"
+        >
           <XIcon className="size-3.5" />
         </Button>
         {error && (
@@ -102,7 +115,10 @@ function AgentAliasEditor({ agent }: { agent: Agent }) {
     <div className="flex min-w-0 items-center gap-1.5">
       <Badge
         variant="outline"
-        className={cn("max-w-44 truncate sm:max-w-none", !agentHasFriendlyName(agent) && "font-mono")}
+        className={cn(
+          "max-w-44 truncate sm:max-w-none",
+          !agentHasFriendlyName(agent) && "font-mono",
+        )}
         title={agentTooltip(agent)}
       >
         {agentDisplayName(agent)}
