@@ -69,7 +69,7 @@ function AgentAliasEditor({ agent }: { agent: Agent }) {
       <form
         onSubmit={(e) => void commitEdit(e)}
         onKeyDown={(e) => e.key === "Escape" && cancelEdit()}
-        className="flex min-w-0 items-center gap-1.5"
+        className="flex min-w-0 items-center gap-1.5 overflow-hidden"
       >
         <Input
           autoFocus
@@ -81,7 +81,7 @@ function AgentAliasEditor({ agent }: { agent: Agent }) {
           }}
           placeholder={agent.hostname || "Alias (empty resets)"}
           aria-label="Edit selected agent alias"
-          className="h-7 w-40 px-2 text-xs sm:w-48"
+          className="h-7 w-28 min-w-0 px-2 text-xs sm:w-48"
         />
         <Button
           type="submit"
@@ -112,11 +112,11 @@ function AgentAliasEditor({ agent }: { agent: Agent }) {
   }
 
   return (
-    <div className="flex min-w-0 items-center gap-1.5">
+    <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
       <Badge
         variant="outline"
         className={cn(
-          "max-w-44 truncate sm:max-w-none",
+          "min-w-0 shrink max-w-44 truncate sm:max-w-none",
           !agentHasFriendlyName(agent) && "font-mono",
         )}
         title={agentTooltip(agent)}

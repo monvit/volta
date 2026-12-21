@@ -65,7 +65,7 @@ function AgentRow({
   );
 }
 
-export function AgentSelector() {
+export function AgentSelector({ onAgentSelect }: { onAgentSelect?: () => void }) {
   const agents = useAgents();
   const selectedId = useSelectedAgentId();
   const { selectAgent } = useAgentActions();
@@ -99,7 +99,10 @@ export function AgentSelector() {
             key={agent.id}
             agent={agent}
             active={agent.id === selectedId}
-            onSelect={selectAgent}
+            onSelect={(id) => {
+              selectAgent(id);
+              onAgentSelect?.();
+            }}
           />
         ))}
       </div>
