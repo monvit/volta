@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -169,70 +170,59 @@ func toProtoAgent(id, hostname, effectiveAlias string, connected bool, lastSeen 
 	}
 }
 
+func compareAgents(a, b *pbt.Agent) int {
+	aOnline := a.Status == pbt.AgentStatus_AGENT_STATUS_CONNECTED
+	bOnline := b.Status == pbt.AgentStatus_AGENT_STATUS_CONNECTED
+	if aOnline != bOnline {
+		if aOnline {
+			return -1
+		}
+		return 1
+	}
+	switch {
+	case a.LastSeen != nil && b.LastSeen != nil:
+		if c := b.LastSeen.AsTime().Compare(a.LastSeen.AsTime()); c != 0 {
+			return c
+		}
+	case a.LastSeen != nil:
+		return -1
+	case b.LastSeen != nil:
+		return 1
+	}
+	return cmp.Compare(a.Id, b.Id)
+}
+
 // GET /api/agents
 func (s *HTTPServer) HandleListAgents(w http.ResponseWriter, r *http.Request) {
+	var records []dbstore.AgentRecord
 	if s.store != nil {
-		records, err := s.store.ListAgents(r.Context())
+		var err error
+		records, err = s.store.ListAgents(r.Context())
 		if err != nil {
 			logger.Error("db list agents failed, falling back to live sessions: %v", err)
-		} else {
-			seen := make(map[string]struct{}, len(records))
-			type item struct {
-				agent    *pbt.Agent
-				online   bool
-				lastSeen time.Time
-			}
-			items := make([]item, 0, len(records))
-			for _, rec := range records {
-				seen[rec.ID] = struct{}{}
-				online := s.registry != nil && s.registry.Get(rec.ID) != nil
-				items = append(items, item{
-					agent:    toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias(), online, rec.LastSeen),
-					online:   online,
-					lastSeen: rec.LastSeen,
-				})
-			}
-			if s.registry != nil {
-				for _, sess := range s.registry.List() {
-					if _, ok := seen[sess.ID]; ok {
-						continue
-					}
-					items = append(items, item{
-						agent:  toProtoAgent(sess.ID, sess.Hostname, sess.AgentAlias, true, time.Time{}),
-						online: true,
-					})
-				}
-			}
-			sort.Slice(items, func(i, j int) bool {
-				if items[i].online != items[j].online {
-					return items[i].online
-				}
-				if !items[i].lastSeen.Equal(items[j].lastSeen) {
-					return items[i].lastSeen.After(items[j].lastSeen)
-				}
-				return items[i].agent.Id < items[j].agent.Id
-			})
-			agents := make([]*pbt.Agent, len(items))
-			for i, it := range items {
-				agents[i] = it.agent
-			}
-			writeJSON(w, http.StatusOK, &pbt.ListAgentsResponse{Agents: agents})
-			return
 		}
 	}
 
-	var sessions []*session.AgentSession
+	var live map[string]*session.AgentSession
 	if s.registry != nil {
-		sessions = s.registry.List()
+		sessions := s.registry.List()
+		live = make(map[string]*session.AgentSession, len(sessions))
+		for _, sess := range sessions {
+			live[sess.ID] = sess
+		}
 	}
-	sort.Slice(sessions, func(i, j int) bool {
-		return sessions[i].ID < sessions[j].ID
-	})
-	agents := make([]*pbt.Agent, 0, len(sessions))
-	for _, sess := range sessions {
+
+	agents := make([]*pbt.Agent, 0, len(records)+len(live))
+	for _, rec := range records {
+		_, online := live[rec.ID]
+		delete(live, rec.ID)
+		agents = append(agents, toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias(), online, rec.LastSeen))
+	}
+	for _, sess := range live {
 		agents = append(agents, toProtoAgent(sess.ID, sess.Hostname, sess.AgentAlias, true, time.Time{}))
 	}
 
+	slices.SortFunc(agents, compareAgents)
 	writeJSON(w, http.StatusOK, &pbt.ListAgentsResponse{Agents: agents})
 }
 

@@ -243,6 +243,7 @@ func TestListAgentsMergesConnectedAndOfflineFromDB(t *testing.T) {
 	override := "db-override"
 
 	reg.Add(&session.AgentSession{ID: "agent-online", Hostname: "host-online", AgentAlias: "agent-name"})
+	reg.Add(&session.AgentSession{ID: "agent-live-only", Hostname: "host-live", AgentAlias: "live-box"})
 
 	store := &testMetricStore{
 		agents: map[string]dbstore.AgentRecord{
@@ -277,17 +278,20 @@ func TestListAgentsMergesConnectedAndOfflineFromDB(t *testing.T) {
 	if err := protojson.Unmarshal(res.Body.Bytes(), &list); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if len(list.Agents) != 2 {
-		t.Fatalf("expected 2 agents, got %d", len(list.Agents))
+	if len(list.Agents) != 3 {
+		t.Fatalf("expected 3 agents, got %d", len(list.Agents))
 	}
 	if list.Agents[0].Id != "agent-online" || list.Agents[0].Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED || list.Agents[0].Alias != "db-override" || list.Agents[0].Hostname != "host-online" {
 		t.Errorf("unexpected first agent: %+v", list.Agents[0])
 	}
-	if list.Agents[1].Id != "agent-offline" || list.Agents[1].Status != pbt.AgentStatus_AGENT_STATUS_DISCONNECTED || list.Agents[1].Alias != "offline-box" || list.Agents[1].Hostname != "host-offline" {
+	if list.Agents[1].Id != "agent-live-only" || list.Agents[1].Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED || list.Agents[1].Alias != "live-box" || list.Agents[1].Hostname != "host-live" {
 		t.Errorf("unexpected second agent: %+v", list.Agents[1])
 	}
-	if list.Agents[1].LastSeen == nil || !list.Agents[1].LastSeen.AsTime().Equal(tOffline) {
-		t.Errorf("expected offline last_seen %v, got %v", tOffline, list.Agents[1].LastSeen)
+	if list.Agents[2].Id != "agent-offline" || list.Agents[2].Status != pbt.AgentStatus_AGENT_STATUS_DISCONNECTED || list.Agents[2].Alias != "offline-box" || list.Agents[2].Hostname != "host-offline" {
+		t.Errorf("unexpected third agent: %+v", list.Agents[2])
+	}
+	if list.Agents[2].LastSeen == nil || !list.Agents[2].LastSeen.AsTime().Equal(tOffline) {
+		t.Errorf("expected offline last_seen %v, got %v", tOffline, list.Agents[2].LastSeen)
 	}
 }
 
@@ -363,12 +367,11 @@ func TestPatchAgentAliasOfflineStatusAndValidation(t *testing.T) {
 		t.Fatalf("unexpected preflight: status=%d allow=%q", res.Code, res.Header().Get("Access-Control-Allow-Methods"))
 	}
 
-	// 6. Database disabled returns 503.
-	server.store = nil
-	res = httptest.NewRecorder()
-	server.ServeHTTP(res, httptest.NewRequest(http.MethodPatch, "/api/agents/agent-1", strings.NewReader(`{"alias":"foo"}`)))
-	if res.Code != http.StatusServiceUnavailable {
-		t.Errorf("db disabled: got %d, want 503", res.Code)
+	// 6. Live agent missing from DB recovers via UpsertAgent.
+	reg.Add(&session.AgentSession{ID: "agent-recovered", Hostname: "fresh-host", AgentAlias: "fresh"})
+	recovered := patchAgent("agent-recovered", `{"alias":"pinned"}`)
+	if recovered.Alias != "pinned" || recovered.Hostname != "fresh-host" || recovered.Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED {
+		t.Fatalf("unexpected recovered agent: %+v", recovered)
 	}
 }
 
