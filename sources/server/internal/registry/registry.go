@@ -65,16 +65,27 @@ func (r *AgentRegistry) Add(s *session.AgentSession) {
 
 // Remove clears a pending reservation or unregisters s if it is still active.
 func (r *AgentRegistry) Remove(s *session.AgentSession) bool {
+	removed, _ := r.RemoveWithHook(s, nil)
+	return removed
+}
+
+// RemoveWithHook removes s if it is still the registered session for s.ID,
+// invoking onActiveRemove under the lock when an active session is removed.
+func (r *AgentRegistry) RemoveWithHook(s *session.AgentSession, onActiveRemove func()) (removed, wasActive bool) {
 	if s == nil {
-		return false
+		return false, false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if e, ok := r.entries[s.ID]; !ok || e.sess != s {
-		return false
+	e, ok := r.entries[s.ID]
+	if !ok || e.sess != s {
+		return false, false
 	}
 	delete(r.entries, s.ID)
-	return true
+	if e.active && onActiveRemove != nil {
+		onActiveRemove()
+	}
+	return true, e.active
 }
 
 func (r *AgentRegistry) Get(id string) *session.AgentSession {

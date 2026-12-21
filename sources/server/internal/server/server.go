@@ -97,7 +97,12 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 	}
 	defer func() {
 		seenAt := time.Now().UTC()
-		if !s.registry.Remove(sess) {
+		_, wasActive := s.registry.RemoveWithHook(sess, func() {
+			if s.bus != nil {
+				s.bus.CloseAgent(info.id)
+			}
+		})
+		if !wasActive {
 			return
 		}
 		if s.store != nil {
@@ -106,9 +111,6 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 				logger.Warn("(Connect) Failed to update last_seen for agent %v: %v", info.id, err)
 			}
 			cancel()
-		}
-		if s.bus != nil {
-			s.bus.CloseAgent(info.id)
 		}
 	}()
 
@@ -128,18 +130,18 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 		return status.Errorf(codes.Internal, "failed to activate session for agent %v", info.id)
 	}
 
-	hbCtx, hbCancel := context.WithCancel(context.Background())
-	hbDone := make(chan struct{})
-	go func() {
-		defer close(hbDone)
-		ticker := time.NewTicker(defaultLastSeenInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-hbCtx.Done():
-				return
-			case t := <-ticker.C:
-				if s.store != nil {
+	if s.store != nil {
+		hbCtx, hbCancel := context.WithCancel(context.Background())
+		hbDone := make(chan struct{})
+		go func() {
+			defer close(hbDone)
+			ticker := time.NewTicker(defaultLastSeenInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbCtx.Done():
+					return
+				case t := <-ticker.C:
 					ctx, cancel := context.WithTimeout(hbCtx, agentDBTimeout)
 					if err := s.store.TouchAgentLastSeen(ctx, info.id, t.UTC()); err != nil && hbCtx.Err() == nil {
 						logger.Warn("(Connect) Failed to refresh last_seen for agent %v: %v", info.id, err)
@@ -147,12 +149,12 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 					cancel()
 				}
 			}
-		}
-	}()
-	defer func() {
-		hbCancel()
-		<-hbDone
-	}()
+		}()
+		defer func() {
+			hbCancel()
+			<-hbDone
+		}()
+	}
 
 	err = sess.Run()
 	if err != nil {
