@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/monvit/volta/server/internal/analysis"
+	commandrouter "github.com/monvit/volta/server/internal/commandRouter"
 	dbstore "github.com/monvit/volta/server/internal/db"
 	eventbus "github.com/monvit/volta/server/internal/eventBus"
 	"github.com/monvit/volta/server/internal/hub"
@@ -395,5 +396,43 @@ func TestAgentMetricsPerSeriesLimitQueryParam(t *testing.T) {
 		if badRes.Code != http.StatusBadRequest {
 			t.Errorf("per_series_limit=%s: expected 400, got %d", bad, badRes.Code)
 		}
+	}
+}
+
+func TestHandleStreamDataStatusCodes(t *testing.T) {
+	const offlineID = "11111111-1111-1111-1111-111111111111"
+	const unknownID = "22222222-2222-2222-2222-222222222222"
+
+	reg := &registry.AgentRegistry{}
+	router := commandrouter.New(reg)
+	store := &testMetricStore{
+		agents: map[string]dbstore.AgentRecord{
+			offlineID: {ID: offlineID, Hostname: "offline-host"},
+		},
+	}
+
+	server := NewHTTPServer(reg, router, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
+	server.store = store
+
+	// Known offline agent -> 503.
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/agents/"+offlineID+"/stream", nil))
+	if res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("offline agent: got %d, want 503", res.Code)
+	}
+
+	// Unknown agent -> 404.
+	res = httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/agents/"+unknownID+"/stream", nil))
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("unknown agent: got %d, want 404", res.Code)
+	}
+
+	// Store disabled -> 404 when not in registry.
+	server.store = nil
+	res = httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/agents/"+offlineID+"/stream", nil))
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("store disabled: got %d, want 404", res.Code)
 	}
 }

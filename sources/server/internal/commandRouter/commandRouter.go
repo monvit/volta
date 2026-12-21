@@ -1,15 +1,18 @@
 package commandrouter
 
 import (
+	"errors"
 	"fmt"
 
 	controlmessage "github.com/monvit/volta/server/internal/controlMessage"
 	"github.com/monvit/volta/server/internal/registry"
+	"github.com/monvit/volta/server/internal/session"
 	pbt "github.com/monvit/volta/server/pb/types"
 )
 
-const (
-	ErrAgentNotFound = "agent not found"
+var (
+	ErrAgentNotFound     = errors.New("agent not found")
+	ErrAgentDisconnected = errors.New("agent disconnected")
 )
 
 type CommandRouter struct {
@@ -25,10 +28,13 @@ func New(registry *registry.AgentRegistry) *CommandRouter {
 func (r *CommandRouter) StreamData(agentID string) error {
 	sess := r.registry.Get(agentID)
 	if sess == nil {
-		return fmt.Errorf("StreamData: %s", ErrAgentNotFound)
+		return fmt.Errorf("StreamData: %w", ErrAgentNotFound)
 	}
 
 	if err := sess.Send(controlmessage.New(pbt.MessageType_MESSAGE_STREAM_DATA)); err != nil {
+		if errors.Is(err, session.ErrDisconnected) {
+			return fmt.Errorf("StreamData: %w", ErrAgentDisconnected)
+		}
 		return err
 	}
 

@@ -286,7 +286,7 @@ func (s *HTTPServer) HandleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if errors.Is(err, dbstore.ErrAgentNotFound) {
-		http.Error(w, ErrAgentNotFound.Error(), http.StatusNotFound)
+		http.Error(w, "agent not found", http.StatusNotFound)
 		return
 	}
 	if err != nil {
@@ -602,6 +602,15 @@ func (s *HTTPServer) HandleStreamData(w http.ResponseWriter, r *http.Request) {
 	agentID := chi.URLParam(r, "id")
 
 	if err := s.router.StreamData(agentID); err != nil {
+		if errors.Is(err, commandrouter.ErrAgentNotFound) && s.store != nil {
+			records, dbErr := s.store.GetAgentsByIDs(r.Context(), []string{agentID})
+			if dbErr != nil {
+				logger.Error("db lookup for stream agent %s failed: %v", agentID, dbErr)
+			} else if _, known := records[agentID]; known {
+				http.Error(w, "agent disconnected", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		writeError(w, err)
 		return
 	}
@@ -646,17 +655,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
-var (
-	ErrAgentNotFound     = errors.New("agent not found")
-	ErrAgentDisconnected = errors.New("agent disconnected")
-)
-
 func writeError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, ErrAgentNotFound):
-		http.Error(w, err.Error(), http.StatusNotFound)
-	case errors.Is(err, ErrAgentDisconnected):
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	case errors.Is(err, commandrouter.ErrAgentNotFound):
+		http.Error(w, "agent not found", http.StatusNotFound)
+	case errors.Is(err, commandrouter.ErrAgentDisconnected):
+		http.Error(w, "agent disconnected", http.StatusServiceUnavailable)
 	default:
 		logger.Error("internal error: %v", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
