@@ -1,18 +1,17 @@
 #include "scheduler.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <sstream>
-#include <thread>
 #include <utility>
 #include <variant>
 
 #include "config/config_loader.h"
 #include "control/control_command.h"
 #include "control/control_socket_path.h"
-
-volatile sig_atomic_t g_running = 1;
 
 namespace volta {
 namespace agent {
@@ -35,7 +34,15 @@ Scheduler::Scheduler(const config::Config& config,
               .string(),
           logger_->WithName("ControlSocket")) {}
 
-void Scheduler::Run() {
+void Scheduler::RequestStop() { stop_source_.request_stop(); }
+
+void Scheduler::Run(std::stop_token external_stop) {
+  std::stop_callback forward_stop(external_stop, [this] { RequestStop(); });
+  auto stop_token = stop_source_.get_token();
+  if (stop_token.stop_requested()) {
+    return;
+  }
+
   logger_->Log(LogLevel::INFO_LEVEL,
                "Starting collection loop (Interval: {} ms)",
                config_.collection_interval.count());
@@ -82,10 +89,12 @@ void Scheduler::Run() {
     return {false, "Unhandled command"};
   });
 
+  std::mutex wait_mu;
+  std::condition_variable_any wait_cv;
   std::vector<Metric> metrics;
   metrics.reserve(config_.requestedMetrics.size());
 
-  while (g_running) {
+  while (!stop_token.stop_requested()) {
     for (const auto& collector : collectors_) {
       metrics.clear();
       collector->Collect(metrics);
@@ -95,7 +104,9 @@ void Scheduler::Run() {
 
     if (print_dashboard.load()) PrintDashboard();
 
-    std::this_thread::sleep_for(config_.collection_interval);
+    std::unique_lock lock(wait_mu);
+    wait_cv.wait_for(lock, stop_token, config_.collection_interval,
+                     [] { return false; });
   }
   // Stop accepting control commands before closing the dump so a late
   // dump_start cannot open a file after shutdown cleanup.

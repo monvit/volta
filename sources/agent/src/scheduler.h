@@ -2,8 +2,8 @@
 #define VOLTA_AGENT_SRC_SCHEDULER_H_
 
 #include <atomic>
-#include <csignal>
 #include <memory>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -14,8 +14,6 @@
 #include "exporter.h"
 #include "logger/logger.h"
 #include "metric.h"
-
-extern volatile sig_atomic_t g_running;
 
 namespace volta {
 namespace agent {
@@ -28,7 +26,8 @@ class Scheduler {
                      std::atomic<bool>& server_connected,
                      std::unique_ptr<logging::Logger> logger);
 
-  void Run();
+  void Run(std::stop_token stop_token = {});
+  void RequestStop();
 
   std::atomic<bool> print_dashboard = false;
 
@@ -43,6 +42,7 @@ class Scheduler {
   std::atomic<bool>& server_connected_;
   Exporter exporter_;
   control::ControlSocket control_socket_;
+  std::stop_source stop_source_;
 };
 
 }  // namespace agent
