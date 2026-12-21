@@ -26,6 +26,23 @@ func TestWSHubClosesSocketOnAgentDisconnect(t *testing.T) {
 	}
 	defer conn.Close()
 
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		h.mu.Lock()
+		n := len(h.clients)
+		h.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.mu.Lock()
+	registered := len(h.clients)
+	h.mu.Unlock()
+	if registered != 1 {
+		t.Fatalf("expected websocket client to register before CloseAgent, got %d", registered)
+	}
+
 	bus.CloseAgent("agent-1")
 
 	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
