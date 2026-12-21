@@ -63,7 +63,7 @@ import {
   windowRangeMs,
 } from "@/lib/compare-runs";
 import { formatGpuTitle, indexGpuGroups } from "@/lib/gpu-groups";
-import { uniqueLiveSeriesFromDbKeys } from "@/lib/historical-series";
+import { liveSeriesFromDbKeys } from "@/lib/historical-series";
 import { formatMetricValue, getMetricMeta, isPowerMetric } from "@/lib/metrics";
 import { cn } from "@/lib/utils";
 import { MetricType } from "@/proto/gen/types/metric_pb";
@@ -187,7 +187,6 @@ export function ComparePage() {
   const [loadedMetric, setLoadedMetric] = useState<MetricType | null>(null);
   const [timeAxis, setTimeAxis] = useState(false);
   const [offlineSeries, setOfflineSeries] = useState<LiveSeries[]>([]);
-  const [offlineSeriesLoading, setOfflineSeriesLoading] = useState(false);
 
   const isPower = isPowerMetric(metricType);
   const showKInput = mode === "time-shift" && isPower;
@@ -205,7 +204,6 @@ export function ComparePage() {
   useEffect(() => {
     if (!timeShiftOffline || !agentId) {
       setOfflineSeries([]);
-      setOfflineSeriesLoading(false);
       return;
     }
 
@@ -217,26 +215,20 @@ export function ComparePage() {
     const to = Math.max(aTo, bTo);
     if (![aFrom, aTo, bFrom, bTo, from, to].every(Number.isFinite) || from >= to) {
       setOfflineSeries([]);
-      setOfflineSeriesLoading(false);
       return;
     }
 
     const controller = new AbortController();
-    setOfflineSeriesLoading(true);
     void fetchAgentSeries(baseUrl, agentId, {
       from: toRFC3339(from),
       to: toRFC3339(to),
       signal: controller.signal,
     })
       .then((series) => {
-        setOfflineSeries(uniqueLiveSeriesFromDbKeys(series));
+        setOfflineSeries(liveSeriesFromDbKeys(series));
       })
       .catch(() => {
-        if (controller.signal.aborted) return;
-        setOfflineSeries([]);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setOfflineSeriesLoading(false);
+        if (!controller.signal.aborted) setOfflineSeries([]);
       });
 
     return () => controller.abort();
@@ -329,9 +321,8 @@ export function ComparePage() {
   const metricOptions = useMemo(() => {
     const types = new Set<number>(COMMON_COMPARE_METRICS);
     for (const s of Object.values(liveSeries)) types.add(s.type);
-    for (const s of offlineSeries) types.add(s.type);
     return [...types].sort((a, b) => a - b);
-  }, [liveSeries, offlineSeries]);
+  }, [liveSeries]);
 
   const metricItems = useMemo(
     () =>
@@ -979,7 +970,7 @@ export function ComparePage() {
                 <div className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
-                    disabled={loading || reportLoading || !optionsValid || offlineSeriesLoading}
+                    disabled={loading || reportLoading || !optionsValid}
                     onClick={runTimeShiftCompareAndAnalyze}
                   >
                     {loading ? "Loading & analyzing…" : "Compare & Analyze"}
@@ -987,7 +978,7 @@ export function ComparePage() {
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={loading || reportLoading || !optionsValid || offlineSeriesLoading}
+                    disabled={loading || reportLoading || !optionsValid}
                     onClick={onReportClick}
                   >
                     {reportLoading ? "Generating…" : "Download PDF"}

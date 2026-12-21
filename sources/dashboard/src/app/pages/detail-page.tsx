@@ -36,10 +36,9 @@ import {
   toRFC3339,
 } from "@/lib/compare";
 import { indexGpuGroups } from "@/lib/gpu-groups";
-import { uniqueLiveSeriesFromDbKeys } from "@/lib/historical-series";
-import { CATEGORIES, formatMetricValue, historicalSeriesKey } from "@/lib/metrics";
+import { liveSeriesFromDbKeys } from "@/lib/historical-series";
+import { CATEGORIES, formatMetricValue } from "@/lib/metrics";
 import { computeStats } from "@/lib/stats";
-import type { MetricType } from "@/proto/gen/types/metric_pb";
 import { useSelectedAgent } from "@/stores/agent-store";
 import { useBaseUrl } from "@/stores/connection-store";
 import { useSeries, type LiveSeries } from "@/stores/metrics-store";
@@ -146,47 +145,21 @@ function DetailPageContent({ agent, series }: { agent: Agent; series: LiveSeries
     const to = toRFC3339(toMs);
 
     void fetchAgentSeries(baseUrl, agentId, { from, to, signal: controller.signal })
-      .then(async (keys) => {
-        const lastByKey = new Map<string, number>();
-        try {
-          const points = await fetchAgentMetrics(baseUrl, agentId, {
-            from,
-            to,
-            metricType,
-            perSeriesLimit: 1,
-            newest: true,
-            signal: controller.signal,
-          });
-          for (const point of points) {
-            lastByKey.set(
-              historicalSeriesKey(point.metric_type as MetricType, point.device_id),
-              point.value,
-            );
-          }
-        } catch {
-          if (controller.signal.aborted) return;
-        }
-        if (controller.signal.aborted) return;
-        const next = uniqueLiveSeriesFromDbKeys(keys).map((item) => ({
-          ...item,
-          last: lastByKey.get(item.key) ?? (item.key === series.key ? series.last : Number.NaN),
-        }));
-        if (!next.some((item) => item.key === series.key)) next.push(series);
-        setHistorySeries(next);
+      .then((keys) => {
+        setHistorySeries(liveSeriesFromDbKeys(keys));
       })
       .catch(() => {
-        if (controller.signal.aborted) return;
-        setHistorySeries([series]);
+        if (!controller.signal.aborted) setHistorySeries([series]);
       });
 
     return () => controller.abort();
-  }, [agentId, baseUrl, fromLocal, metricType, offline, series, toLocal]);
+  }, [agentId, baseUrl, fromLocal, offline, series, toLocal]);
 
   const allSeries = useMemo(() => {
     if (!offline) return liveSeriesMap;
     const map: Record<string, LiveSeries> = {};
     for (const item of historySeries) map[item.key] = item;
-    if (!map[series.key]) map[series.key] = series;
+    map[series.key] = series;
     return map;
   }, [historySeries, liveSeriesMap, offline, series]);
 
@@ -410,9 +383,11 @@ function DetailPageContent({ agent, series }: { agent: Agent; series: LiveSeries
                     {gpu.pciAddress}
                   </span>
                 )}
-                <span className="text-[10px] text-muted-foreground tabular-nums">
-                  · {fmt(sibling.last)}
-                </span>
+                {Number.isFinite(sibling.last) && (
+                  <span className="text-[10px] text-muted-foreground tabular-nums">
+                    · {fmt(sibling.last)}
+                  </span>
+                )}
               </Button>
             );
           })}
