@@ -278,6 +278,11 @@ type SeriesFilter struct {
 	DeviceID   string
 }
 
+type SeriesKey struct {
+	MetricType int16   `json:"metric_type"`
+	DeviceID   *string `json:"device_id,omitempty"`
+}
+
 type QueryOptions struct {
 	AgentID        string
 	MetricType     *int16
@@ -292,6 +297,42 @@ type QueryOptions struct {
 }
 
 var ErrInvalidAgentID = errors.New("db: invalid agent id")
+
+func (s *Store) ListSeries(ctx context.Context, agentID string, from, to time.Time) ([]SeriesKey, error) {
+	if _, err := uuid.Parse(agentID); err != nil {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidAgentID, agentID)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT metric_type, device_id
+		FROM metrics
+		WHERE agent_id = $1 AND ts >= $2 AND ts <= $3
+		ORDER BY metric_type ASC, device_id ASC`,
+		agentID, from, to,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("db: list series: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]SeriesKey, 0)
+	for rows.Next() {
+		var k SeriesKey
+		var deviceID string
+		if err := rows.Scan(&k.MetricType, &deviceID); err != nil {
+			return nil, fmt.Errorf("db: scan series: %w", err)
+		}
+		if deviceID != "" {
+			k.DeviceID = &deviceID
+		}
+		out = append(out, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("db: iterate series: %w", err)
+	}
+
+	return out, nil
+}
 
 func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
 	if _, err := uuid.Parse(o.AgentID); err != nil {

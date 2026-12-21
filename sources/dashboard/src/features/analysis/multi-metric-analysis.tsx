@@ -1,6 +1,6 @@
 import { CheckIcon } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { fetchAgentMetrics, MetricsUnavailableError } from "@/api/client";
+import { fetchAgentSeries, MetricsUnavailableError } from "@/api/client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -156,21 +156,20 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
     setOfflineLoading(true);
     setOfflineNotice(null);
 
-    void fetchAgentMetrics(baseUrl, agentId, {
+    void fetchAgentSeries(baseUrl, agentId, {
       from: toRFC3339(range.from),
       to: toRFC3339(range.to),
-      perSeriesLimit: 1,
       signal: controller.signal,
     })
-      .then((points) => {
+      .then((series) => {
         const seen = new Map<string, SeriesOption>();
-        for (const p of points) {
-          const type = p.metric_type as MetricType;
-          const analysisKey = historicalAnalysisSeriesKey(type, p.device_id);
+        for (const s of series) {
+          const type = s.metric_type as MetricType;
+          const analysisKey = historicalAnalysisSeriesKey(type, s.device_id);
           if (!seen.has(analysisKey)) {
             const meta = getMetricMeta(type);
             seen.set(analysisKey, {
-              key: historicalSeriesKey(type, p.device_id),
+              key: historicalSeriesKey(type, s.device_id),
               analysisKey,
               type,
               category: meta.category,

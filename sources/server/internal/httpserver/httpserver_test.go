@@ -32,6 +32,7 @@ func TestWriteJSONPassesRawMessageThrough(t *testing.T) {
 
 type testMetricStore struct {
 	points []dbstore.Point
+	series []dbstore.SeriesKey
 	query  dbstore.QueryOptions
 	agents map[string]dbstore.AgentRecord
 }
@@ -39,6 +40,11 @@ type testMetricStore struct {
 func (s *testMetricStore) Query(_ context.Context, query dbstore.QueryOptions) ([]dbstore.Point, error) {
 	s.query = query
 	return s.points, nil
+}
+
+func (s *testMetricStore) ListSeries(_ context.Context, agentID string, from, to time.Time) ([]dbstore.SeriesKey, error) {
+	s.query.AgentID, s.query.From, s.query.To = agentID, from, to
+	return s.series, nil
 }
 
 func (s *testMetricStore) ListAgents(_ context.Context) ([]dbstore.AgentRecord, error) {
@@ -465,5 +471,51 @@ func TestHandleStreamDataStatusCodes(t *testing.T) {
 	server.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/agents/"+offlineID+"/stream", nil))
 	if res.Code != http.StatusNotFound {
 		t.Fatalf("store disabled: got %d, want 404", res.Code)
+	}
+}
+
+func TestHandleAgentSeries(t *testing.T) {
+	const agentID = "11111111-1111-1111-1111-111111111111"
+	gpu := "gpu:0000:01:00.0"
+	store := &testMetricStore{}
+	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
+	server.store = store
+
+	// Empty series serializes as [] instead of null.
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/series", nil))
+	if res.Code != http.StatusOK || strings.TrimSpace(res.Body.String()) != `{"series":[]}` {
+		t.Fatalf("empty series: status=%d body=%q", res.Code, res.Body.String())
+	}
+
+	// Non-empty series omits device_id for system metrics and includes it for devices.
+	store.series = []dbstore.SeriesKey{
+		{MetricType: 103},
+		{MetricType: 201, DeviceID: &gpu},
+	}
+	res = httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/series?from=2025-01-01T11:00:00Z&to=2025-01-01T12:00:00Z", nil))
+	if res.Code != http.StatusOK || strings.TrimSpace(res.Body.String()) != `{"series":[{"metric_type":103},{"metric_type":201,"device_id":"gpu:0000:01:00.0"}]}` {
+		t.Fatalf("series payload: status=%d body=%q", res.Code, res.Body.String())
+	}
+
+	// Invalid UUID and inverted range return 400.
+	for _, bad := range []string{
+		"/api/agents/not-a-uuid/series",
+		"/api/agents/" + agentID + "/series?from=2025-01-01T13:00:00Z&to=2025-01-01T12:00:00Z",
+	} {
+		badRes := httptest.NewRecorder()
+		server.ServeHTTP(badRes, httptest.NewRequest(http.MethodGet, bad, nil))
+		if badRes.Code != http.StatusBadRequest {
+			t.Errorf("%s: got %d, want 400", bad, badRes.Code)
+		}
+	}
+
+	// Store disabled returns 503.
+	server.store = nil
+	res = httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/series", nil))
+	if res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("store disabled: got %d, want 503", res.Code)
 	}
 }

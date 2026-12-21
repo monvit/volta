@@ -145,6 +145,39 @@ export interface FetchAgentMetricsOptions {
   signal?: AbortSignal;
 }
 
+export interface AgentSeriesKey {
+  metric_type: number;
+  device_id?: string | null;
+}
+
+/** Distinct (metric_type, device_id) series present for one agent in a time window. */
+export async function fetchAgentSeries(
+  baseUrl: string,
+  agentId: string,
+  { from, to, signal }: { from: string; to: string; signal?: AbortSignal },
+): Promise<AgentSeriesKey[]> {
+  const params = new URLSearchParams({ from, to });
+  const url = apiUrl(
+    baseUrl,
+    `/api/agents/${encodeURIComponent(agentId)}/series?${params.toString()}`,
+  );
+  const res = await fetch(url, {
+    headers: { Accept: "application/json" },
+    signal,
+  });
+
+  if (res.status === 503) {
+    throw new MetricsUnavailableError();
+  }
+
+  if (!res.ok) {
+    throw new Error(`Series request failed (${res.status} ${res.statusText})`);
+  }
+
+  const json = (await res.json()) as { series?: AgentSeriesKey[] | null };
+  return json.series ?? [];
+}
+
 /** Historical metric samples for one agent (all metrics or a single metric type). */
 export async function fetchAgentMetrics(
   baseUrl: string,

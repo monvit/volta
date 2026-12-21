@@ -36,6 +36,7 @@ import (
 
 type metricStore interface {
 	Query(context.Context, dbstore.QueryOptions) ([]dbstore.Point, error)
+	ListSeries(ctx context.Context, agentID string, from, to time.Time) ([]dbstore.SeriesKey, error)
 	ListAgents(context.Context) ([]dbstore.AgentRecord, error)
 	UpsertAgent(ctx context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error)
 	GetAgentsByIDs(ctx context.Context, ids []string) (map[string]dbstore.AgentRecord, error)
@@ -90,6 +91,7 @@ func (s *HTTPServer) routes() *chi.Mux {
 	mux.Route("/api", func(r chi.Router) {
 		r.Get("/agents", s.HandleListAgents)
 		r.Patch("/agents/{id}", s.HandleUpdateAgent)
+		r.Get("/agents/{id}/series", s.HandleAgentSeries)
 		r.Get("/agents/{id}/metrics", s.HandleAgentMetrics)
 		r.Post("/agents/{id}/analyze", s.HandleAnalyze)
 		r.Post("/agents/{id}/report", s.HandleReport)
@@ -298,6 +300,46 @@ func (s *HTTPServer) HandleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 
 	connected := s.registry != nil && s.registry.Get(agentID) != nil
 	writeJSON(w, http.StatusOK, toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias(), connected, rec.LastSeen))
+}
+
+// GET /api/agents/{id}/series
+func (s *HTTPServer) HandleAgentSeries(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		http.Error(w, "database is disabled", http.StatusServiceUnavailable)
+		return
+	}
+
+	agentID := chi.URLParam(r, "id")
+	if _, err := uuid.Parse(agentID); err != nil {
+		http.Error(w, "invalid agent id", http.StatusBadRequest)
+		return
+	}
+
+	from, to, err := parseTimeRange(r)
+	if err != nil {
+		http.Error(w, "invalid from/to timestamps", http.StatusBadRequest)
+		return
+	}
+	if from.After(to) {
+		http.Error(w, "from must be before or equal to to", http.StatusBadRequest)
+		return
+	}
+
+	series, err := s.store.ListSeries(r.Context(), agentID, from, to)
+	if errors.Is(err, dbstore.ErrInvalidAgentID) {
+		http.Error(w, "invalid agent id", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		logger.Error("db list series failed: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	if series == nil {
+		series = []dbstore.SeriesKey{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"series": series})
 }
 
 // GET /api/agents/{id}/metrics
