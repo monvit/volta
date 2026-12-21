@@ -57,6 +57,9 @@ int agent_mode(int argc, const char* const* argv) {
     if (cli_options->alias) {
       agent_config.alias = *cli_options->alias;
     }
+    if (cli_options->uuid_path) {
+      agent_config.uuid_path = *cli_options->uuid_path;
+    }
     logger = logging::BuildLogger(agent_config);
 
     if (resolved.source == config::ConfigSource::kBuiltinDefaults) {
