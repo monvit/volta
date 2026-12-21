@@ -4,12 +4,7 @@ import { updateAgentAlias, type Agent } from "@/api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  agentDisplayName,
-  agentHasFriendlyName,
-  agentTooltip,
-  isAgentOffline,
-} from "@/lib/agents";
+import { agentDisplayName, agentHasFriendlyName, agentTooltip, isAgentOffline } from "@/lib/agents";
 import { cn } from "@/lib/utils";
 import { useAgentActions } from "@/stores/agent-store";
 import { useBaseUrl } from "@/stores/connection-store";
