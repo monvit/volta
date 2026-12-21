@@ -22,6 +22,7 @@ class ConnectReactor final
       public IWriter<::volta::ControlMessage> {
  public:
   explicit ConnectReactor(IMessageHandler* handler, const std::string& id,
+                          const std::string& hostname, const std::string& alias,
                           ::volta::VoltaCollector::Stub* stub,
                           std::unique_ptr<logging::Logger> logger);
   ~ConnectReactor() override;
@@ -38,6 +39,8 @@ class ConnectReactor final
 
   ::volta::ControlMessage CreateMessage(::volta::MessageType type,
                                         const std::string& payload = "");
+  static ::volta::ControlMessage CreateHelloMessage(const std::string& hostname,
+                                                    const std::string& alias);
   void Cancel();
   grpc::Status Await(std::stop_token stop_token = {});
 
@@ -48,6 +51,8 @@ class ConnectReactor final
   ::volta::VoltaCollector::Stub* stub_;
   std::unique_ptr<logging::Logger> logger_;
   std::string id_;
+  std::string hostname_;
+  std::string alias_;
   grpc::ClientContext context_;
 
   ::volta::ControlMessage res_;

@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "buffer.h"
+#include "utils/utils.h"
 
 namespace volta {
 namespace agent {
@@ -119,8 +120,12 @@ void Client::Connect(std::stop_token stop_token) {
   if (stop_token.stop_requested()) return;
 
   stop_token_ = stop_token;
-  connect_reactor_ = std::make_unique<ConnectReactor>(
-      this, id_, stub_.get(), logger_->WithName("ConnectReactor"));
+  const std::string hostname = utils::GetHostname();
+  const std::string alias = config_.alias.value_or("");
+
+  connect_reactor_ =
+      std::make_unique<ConnectReactor>(this, id_, hostname, alias, stub_.get(),
+                                       logger_->WithName("ConnectReactor"));
   connect_reactor_->Start();
 
   grpc::Status status = connect_reactor_->Await(stop_token);
