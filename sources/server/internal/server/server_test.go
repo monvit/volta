@@ -1,0 +1,153 @@
+package server
+
+import (
+	"context"
+	"io"
+	"testing"
+	"time"
+
+	dbstore "github.com/monvit/volta/server/internal/db"
+	eventbus "github.com/monvit/volta/server/internal/eventBus"
+	"github.com/monvit/volta/server/internal/registry"
+	"github.com/monvit/volta/server/pb"
+	pbt "github.com/monvit/volta/server/pb/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+)
+
+type fakeConnectStream struct {
+	pb.VoltaCollector_ConnectServer
+	ctx     context.Context
+	cancel  context.CancelFunc
+	recvMsg []*pbt.ControlMessage
+	sentMsg []*pbt.ControlMessage
+	idx     int
+}
+
+func (f *fakeConnectStream) Context() context.Context { return f.ctx }
+
+func (f *fakeConnectStream) Send(msg *pbt.ControlMessage) error {
+	f.sentMsg = append(f.sentMsg, msg)
+	return nil
+}
+
+func (f *fakeConnectStream) Recv() (*pbt.ControlMessage, error) {
+	if f.idx >= len(f.recvMsg) {
+		if f.cancel != nil {
+			f.cancel()
+		}
+		return nil, io.EOF
+	}
+	msg := f.recvMsg[f.idx]
+	f.idx++
+	return msg, nil
+}
+
+type fakeAgentStore struct {
+	upserted []dbstore.AgentRecord
+	onUpsert func(ctx context.Context, id string)
+}
+
+func (f *fakeAgentStore) Ingest(string, *pbt.MetricBatch) {}
+
+func (f *fakeAgentStore) UpsertAgent(ctx context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error) {
+	if f.onUpsert != nil {
+		f.onUpsert(ctx, id)
+	}
+	rec := dbstore.AgentRecord{ID: id, Hostname: hostname, AgentAlias: agentAlias, FirstSeen: seenAt, LastSeen: seenAt}
+	f.upserted = append(f.upserted, rec)
+	return rec, nil
+}
+
+func TestConnectExtractsAgentHelloAndPersistsBeforeActivate(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
+	reg := &registry.AgentRegistry{}
+	var seenHiddenDuringUpsert, sawDeadline bool
+	store := &fakeAgentStore{
+		onUpsert: func(ctx context.Context, agentID string) {
+			seenHiddenDuringUpsert = reg.Get(agentID) == nil
+			_, sawDeadline = ctx.Deadline()
+		},
+	}
+	srv := &GRPCServer{
+		registry: reg,
+		bus:      eventbus.New(),
+		store:    store,
+	}
+
+	baseCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx := metadata.NewIncomingContext(baseCtx, metadata.Pairs("agent-id", id))
+	stream := &fakeConnectStream{
+		ctx:    ctx,
+		cancel: cancel,
+		recvMsg: []*pbt.ControlMessage{
+			{
+				Type: pbt.MessageType_MESSAGE_ID,
+				Request: &pbt.ControlMessage_AgentHello{
+					AgentHello: &pbt.AgentHello{
+						Hostname: "worker-gpu-01",
+						Alias:    "  lab-1  ",
+					},
+				},
+			},
+		},
+	}
+
+	// EOF ends the session right after handshake.
+	_ = srv.Connect(stream)
+
+	if !seenHiddenDuringUpsert || !sawDeadline {
+		t.Fatalf("expected session hidden with bounded ctx during UpsertAgent (hidden=%v deadline=%v)", seenHiddenDuringUpsert, sawDeadline)
+	}
+	if len(store.upserted) != 1 || store.upserted[0].Hostname != "worker-gpu-01" || store.upserted[0].AgentAlias != "lab-1" {
+		t.Fatalf("unexpected upserted record: %+v", store.upserted)
+	}
+	if reg.Get(id) != nil {
+		t.Errorf("expected agent removed from registry after disconnect")
+	}
+}
+
+func TestHandshakeBackwardCompatibleWithoutAgentHello(t *testing.T) {
+	reg := &registry.AgentRegistry{}
+	srv := &GRPCServer{registry: reg, bus: eventbus.New()}
+
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("agent-id", ""))
+	stream := &fakeConnectStream{
+		ctx: ctx,
+		recvMsg: []*pbt.ControlMessage{
+			{Type: pbt.MessageType_MESSAGE_ID},
+		},
+	}
+
+	info, err := srv.handshake(stream)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if info.id == "" {
+		t.Fatalf("expected generated UUID")
+	}
+	if info.hostname != "" || info.agentAlias != "" {
+		t.Errorf("expected empty hostname/alias for legacy agent, got %+v", info)
+	}
+	if len(stream.sentMsg) != 1 || stream.sentMsg[0].GetPayload() != info.id {
+		t.Errorf("expected server to send generated ID back")
+	}
+}
+
+func TestHandshakeRejectsNonCanonicalUUID(t *testing.T) {
+	srv := &GRPCServer{registry: &registry.AgentRegistry{}, bus: eventbus.New()}
+
+	for _, badID := range []string{"agent-1", "11111111-1111-1111-1111-11111111111A", "{11111111-1111-1111-1111-111111111111}"} {
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("agent-id", badID))
+		stream := &fakeConnectStream{
+			ctx:     ctx,
+			recvMsg: []*pbt.ControlMessage{{Type: pbt.MessageType_MESSAGE_ID}},
+		}
+		_, err := srv.handshake(stream)
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("agent-id %q: got %v, want InvalidArgument", badID, status.Code(err))
+		}
+	}
+}

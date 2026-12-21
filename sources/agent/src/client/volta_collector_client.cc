@@ -2,10 +2,13 @@
 
 #include <grpcpp/create_channel.h>
 
+#include <algorithm>
 #include <fstream>
 #include <system_error>
+#include <utility>
 
 #include "buffer.h"
+#include "utils/utils.h"
 
 namespace volta {
 namespace agent {
@@ -14,28 +17,34 @@ namespace client {
 Client::Client(std::shared_ptr<grpc::Channel> channel, config::Config& config,
                std::shared_ptr<::volta::agent::MetricsBuffer> buffer,
                std::unique_ptr<logging::Logger> logger)
-    : stub_(::volta::VoltaCollector::NewStub(channel)),
-      config_(config),
-      buffer_(buffer),
-      logger_(std::move(logger)) {}
+    : config_(config),
+      buffer_(std::move(buffer)),
+      logger_(std::move(logger)),
+      stub_(::volta::VoltaCollector::NewStub(channel)) {}
 
 // TODO: consider making this more configurable, e.g. support TLS, custom
 // options, etc.
 std::shared_ptr<grpc::Channel> Client::CreateChannel(
-    const std::string& address) {
+    const std::string& address, std::stop_token stop_token,
+    std::chrono::milliseconds timeout) {
+  if (stop_token.stop_requested()) return nullptr;
   auto channel =
       grpc::CreateChannel(address, grpc::InsecureChannelCredentials());
-  if (!channel) {
-    return nullptr;
-  }
+  if (!channel) return nullptr;
 
-  // TODO: consider making timeout configurable
-  if (!channel->WaitForConnected(std::chrono::system_clock::now() +
-                                 std::chrono::seconds(5))) {
-    return nullptr;
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (!stop_token.stop_requested()) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) return nullptr;
+    const auto remaining =
+        std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
+    const auto slice = std::min(std::chrono::milliseconds(50), remaining);
+    if (channel->WaitForConnected(std::chrono::system_clock::now() + slice)) {
+      if (stop_token.stop_requested()) return nullptr;
+      return channel;
+    }
   }
-
-  return channel;
+  return nullptr;
 }
 
 bool Client::LoadUUID(std::string& out_uuid) {
@@ -106,16 +115,34 @@ void Client::SaveUUID(const std::string& uuid) {
   logger_->Log(LogLevel::INFO_LEVEL, "Saved agent UUID to {}", path.string());
 }
 
-void Client::Connect() {
+void Client::Connect(std::stop_token stop_token) {
   LoadUUID(id_);
+  if (stop_token.stop_requested()) return;
 
-  connect_reactor_ = std::make_unique<ConnectReactor>(
-      this, id_, stub_.get(), logger_->WithName("ConnectReactor"));
-  grpc::Status status = connect_reactor_->Await();
+  stop_token_ = stop_token;
+  const std::string hostname = utils::GetHostname();
+  const std::string alias = config_.alias.value_or("");
+
+  connect_reactor_ =
+      std::make_unique<ConnectReactor>(this, id_, hostname, alias, stub_.get(),
+                                       logger_->WithName("ConnectReactor"));
+  connect_reactor_->Start();
+
+  grpc::Status status = connect_reactor_->Await(stop_token);
+
+  // ConnectReactor::OnDone has completed, so no OnMessage/StreamData callbacks
+  // can run concurrently with teardown.
+  connect_reactor_.reset();
+  stream_data_reactor_.reset();
 
   if (!status.ok()) {
-    logger_->Log(LogLevel::ERROR_LEVEL, "Stream closed with error: {}",
-                 status.error_message());
+    if (stop_token.stop_requested() &&
+        status.error_code() == grpc::StatusCode::CANCELLED) {
+      logger_->Log(LogLevel::INFO_LEVEL, "gRPC connection closed on shutdown");
+    } else {
+      logger_->Log(LogLevel::ERROR_LEVEL, "Stream closed with error: {}",
+                   status.error_message());
+    }
   }
 }
 
@@ -184,6 +211,9 @@ void Client::StreamData() {
     return;
   }
 
+  if (stop_token_.stop_requested()) {
+    return;
+  }
   if (stream_data_reactor_ != nullptr) {
     logger_->Log(LogLevel::ERROR_LEVEL,
                  "StreamData RPC already active, refusing to start another");
@@ -196,8 +226,14 @@ void Client::StreamData() {
       stub_.get(), id_, buffer_,
       [this](const grpc::Status& status) {
         if (!status.ok()) {
-          logger_->Log(LogLevel::ERROR_LEVEL, "StreamData RPC failed: {}",
-                       status.error_message());
+          if (stop_token_.stop_requested() &&
+              status.error_code() == grpc::StatusCode::CANCELLED) {
+            logger_->Log(LogLevel::INFO_LEVEL,
+                         "StreamData RPC closed on shutdown");
+          } else {
+            logger_->Log(LogLevel::ERROR_LEVEL, "StreamData RPC failed: {}",
+                         status.error_message());
+          }
         } else {
           logger_->Log(LogLevel::NOISY_LEVEL,
                        "StreamData RPC completed successfully");
