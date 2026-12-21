@@ -6,10 +6,13 @@
   "scripts": {
     "dev": "vp dev",
     "build": "pnpm run proto:gen && tsc -b && vp build",
+    "check": "vp check",
+    "check:fix": "vp check --fix",
     "lint": "vp lint .",
     "test": "node --test src/features/analysis/*.test.mjs src/lib/*.test.mjs",
     "preview": "vp preview",
-    "proto:gen": "buf generate"
+    "proto:gen": "buf generate",
+    "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath scripts/hooks || true"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",
