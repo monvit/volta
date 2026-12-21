@@ -339,7 +339,7 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 	perSeriesLimit := 0
 	if raw := r.URL.Query().Get("per_series_limit"); raw != "" {
 		v, err := strconv.Atoi(raw)
-		if err != nil || v <= 0 || v > 500 {
+		if err != nil || v <= 0 || v > dbstore.MaxPerSeriesLimit {
 			http.Error(w, "invalid per_series_limit", http.StatusBadRequest)
 			return
 		}
@@ -361,11 +361,15 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 		limit = v
 	}
 
-	newest := false
+	newest := perSeriesLimit > 0
 	if raw := r.URL.Query().Get("newest"); raw != "" {
 		v, err := strconv.ParseBool(raw)
 		if err != nil {
 			http.Error(w, "invalid newest", http.StatusBadRequest)
+			return
+		}
+		if perSeriesLimit > 0 && !v {
+			http.Error(w, "per_series_limit requires newest=true", http.StatusBadRequest)
 			return
 		}
 		newest = v

@@ -23,6 +23,7 @@ const (
 	defaultFlushInterval = time.Second
 	ingestQueueSize      = 1024
 	maxQueryLimit        = 100000
+	MaxPerSeriesLimit    = 500
 )
 
 type Point struct {
@@ -34,7 +35,11 @@ type Point struct {
 }
 
 func (p Point) vals() []any {
-	return []any{p.TS, p.AgentID, p.MetricType, p.DeviceID, p.Value}
+	deviceID := ""
+	if p.DeviceID != nil {
+		deviceID = *p.DeviceID
+	}
+	return []any{p.TS, p.AgentID, p.MetricType, deviceID, p.Value}
 }
 
 type Store struct {
@@ -295,6 +300,9 @@ func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
 	if o.Limit <= 0 || o.Limit > maxQueryLimit {
 		o.Limit = maxQueryLimit
 	}
+	if o.PerSeriesLimit > MaxPerSeriesLimit {
+		o.PerSeriesLimit = MaxPerSeriesLimit
+	}
 
 	q, args := buildMetricsQuery(o)
 	rows, err := s.pool.Query(ctx, q, args...)
@@ -306,15 +314,19 @@ func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
 	out := make([]Point, 0)
 	for rows.Next() {
 		var p Point
-		if err := rows.Scan(&p.TS, &p.AgentID, &p.MetricType, &p.DeviceID, &p.Value); err != nil {
+		var deviceID string
+		if err := rows.Scan(&p.TS, &p.AgentID, &p.MetricType, &deviceID, &p.Value); err != nil {
 			return nil, fmt.Errorf("db: scan metric: %w", err)
+		}
+		if deviceID != "" {
+			p.DeviceID = &deviceID
 		}
 		out = append(out, p)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("db: iterate metrics: %w", err)
 	}
-	if o.Newest {
+	if o.Newest || o.PerSeriesLimit > 0 {
 		slices.Reverse(out)
 	}
 
@@ -341,56 +353,48 @@ func buildMetricsQuery(o QueryOptions) (string, []any) {
 }
 
 // buildPerSeriesMetricsQuery returns the newest PerSeriesLimit raw samples of
-// every (metric_type, device_id) series in the window. Splitting non-NULL and
-// NULL device_id into UNION ALL branches keeps both lateral lookups B-tree
-// indexable on (agent_id, metric_type, device_id, ts DESC) so the inner LIMIT
-// stops early instead of scanning the range.
+// every (metric_type, device_id) series in the window, ordered descending so
+// Query can reverse the result into chronological order.
 func buildPerSeriesMetricsQuery(o QueryOptions) (string, []any) {
 	args := []any{o.AgentID, o.From, o.To}
 	seriesFilter, args := appendMetricFilters("", args, o)
+
+	if o.PerSeriesLimit == 1 {
+		q := fmt.Sprintf(`SELECT ts, agent_id, metric_type, device_id, value
+		FROM (
+			SELECT DISTINCT ON (agent_id, metric_type, device_id)
+				ts, agent_id, metric_type, device_id, value
+			FROM metrics
+			WHERE agent_id = $1 AND ts >= $2 AND ts <= $3%s
+			ORDER BY agent_id, metric_type, device_id, ts DESC
+		) latest
+		ORDER BY ts DESC, metric_type DESC, device_id DESC
+		LIMIT %d`, seriesFilter, o.Limit)
+		return q, args
+	}
+
 	args = append(args, o.PerSeriesLimit)
 	perSeriesArg := len(args)
 
-	order := "ASC"
-	if o.Newest {
-		order = "DESC"
-	}
 	q := fmt.Sprintf(`WITH series AS (
 			SELECT DISTINCT metric_type, device_id
 			FROM metrics
 			WHERE agent_id = $1 AND ts >= $2 AND ts <= $3%s
 		)
-		SELECT ts, agent_id, metric_type, device_id, value
-		FROM (
-			SELECT m.ts, m.agent_id, m.metric_type, m.device_id, m.value
-			FROM series s
-			CROSS JOIN LATERAL (
-				SELECT ts, agent_id, metric_type, device_id, value
-				FROM metrics
-				WHERE agent_id = $1
-					AND metric_type = s.metric_type
-					AND device_id = s.device_id
-					AND ts >= $2 AND ts <= $3
-				ORDER BY ts DESC
-				LIMIT $%d
-			) m
-			WHERE s.device_id IS NOT NULL
-			UNION ALL
-			SELECT m.ts, m.agent_id, m.metric_type, m.device_id, m.value
-			FROM series s
-			CROSS JOIN LATERAL (
-				SELECT ts, agent_id, metric_type, device_id, value
-				FROM metrics
-				WHERE agent_id = $1
-					AND metric_type = s.metric_type
-					AND device_id IS NULL
-					AND ts >= $2 AND ts <= $3
-				ORDER BY ts DESC
-				LIMIT $%d
-			) m
-			WHERE s.device_id IS NULL
-		) combined
-		ORDER BY ts %s LIMIT %d`, seriesFilter, perSeriesArg, perSeriesArg, order, o.Limit)
+		SELECT m.ts, m.agent_id, m.metric_type, m.device_id, m.value
+		FROM series s
+		CROSS JOIN LATERAL (
+			SELECT ts, agent_id, metric_type, device_id, value
+			FROM metrics
+			WHERE agent_id = $1
+				AND metric_type = s.metric_type
+				AND device_id = s.device_id
+				AND ts >= $2 AND ts <= $3
+			ORDER BY ts DESC
+			LIMIT $%d
+		) m
+		ORDER BY m.ts DESC, m.metric_type DESC, m.device_id DESC
+		LIMIT %d`, seriesFilter, perSeriesArg, o.Limit)
 	return q, args
 }
 
@@ -401,7 +405,7 @@ func appendMetricFilters(q string, args []any, o QueryOptions) (string, []any) {
 		for _, series := range o.Series {
 			n := len(args) + 1
 			if series.DeviceID == "" || series.DeviceID == "system" {
-				parts = append(parts, fmt.Sprintf("(metric_type = $%d AND %s)", n, systemDeviceClause))
+				parts = append(parts, fmt.Sprintf("(metric_type = $%d AND device_id IN ('', 'system'))", n))
 				args = append(args, series.MetricType)
 				continue
 			}
@@ -419,7 +423,7 @@ func appendMetricFilters(q string, args []any, o QueryOptions) (string, []any) {
 
 	if len(o.Series) == 0 && o.DeviceID != nil && *o.DeviceID != "" {
 		if *o.DeviceID == "system" {
-			q += " AND " + systemDeviceClause
+			q += " AND device_id IN ('', 'system')"
 		} else {
 			q += fmt.Sprintf(" AND device_id = $%d", len(args)+1)
 			args = append(args, *o.DeviceID)
@@ -427,5 +431,3 @@ func appendMetricFilters(q string, args []any, o QueryOptions) (string, []any) {
 	}
 	return q, args
 }
-
-const systemDeviceClause = "(device_id IS NULL OR device_id = '' OR device_id = 'system')"

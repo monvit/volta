@@ -391,7 +391,7 @@ func TestAgentMetricsPerSeriesLimitQueryParam(t *testing.T) {
 	server.store = store
 
 	res := httptest.NewRecorder()
-	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/metrics?per_series_limit=60&newest=true", nil))
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/metrics?per_series_limit=60", nil))
 	if res.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", res.Code, res.Body.String())
 	}
@@ -416,6 +416,7 @@ func TestAgentMetricsPerSeriesLimitQueryParam(t *testing.T) {
 	for _, bad := range []string{
 		"/api/agents/not-a-uuid/metrics",
 		"/api/agents/" + agentID + "/metrics?from=2025-01-01T13:00:00Z&to=2025-01-01T12:00:00Z",
+		"/api/agents/" + agentID + "/metrics?per_series_limit=60&newest=false",
 		"/api/agents/" + agentID + "/metrics?per_series_limit=0",
 		"/api/agents/" + agentID + "/metrics?per_series_limit=-5",
 		"/api/agents/" + agentID + "/metrics?per_series_limit=abc",
