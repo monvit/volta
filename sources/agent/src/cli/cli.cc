@@ -14,6 +14,7 @@
 #include "control/control_command.h"
 #include "control/control_socket.h"
 #include "control/control_socket_path.h"
+#include "utils/utils.h"
 
 namespace volta {
 namespace agent {
@@ -140,8 +141,8 @@ int RunVoltaCli(int argc, const char* argv[]) {
 
 void PrintAgentHelp(const char* prog) {
   std::cout << "Usage: " << prog
-            << " [--config PATH] [--log-level LEVEL] [--uuid-path PATH]"
-            << " [--help]\n"
+            << " [--config PATH] [--log-level LEVEL] [--alias NAME]"
+            << " [--uuid-path PATH] [--help]\n"
             << "\n"
             << "Volta monitoring agent (voltad).\n"
             << "Log levels: trace, debug, info, warning, error.\n"
@@ -181,6 +182,19 @@ std::optional<AgentOptions> ParseAgentOptions(int argc,
           ParseLogLevel(arg.substr(std::string("--log-level=").size()));
       if (!level) return std::nullopt;
       opts.log_level = *level;
+      continue;
+    }
+    if (arg == "--alias" || arg.starts_with("--alias=")) {
+      std::string_view raw;
+      if (arg == "--alias") {
+        if (i + 1 >= argc) return std::nullopt;
+        raw = argv[++i];
+      } else {
+        raw = std::string_view(arg).substr(std::string_view("--alias=").size());
+      }
+      auto normalized = utils::NormalizeAlias(raw);
+      if (!normalized || normalized->empty()) return std::nullopt;
+      opts.alias = std::move(*normalized);
       continue;
     }
     if (arg == "--uuid-path") {

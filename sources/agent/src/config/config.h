@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -69,6 +70,7 @@ struct Config {
   std::filesystem::path dump_dir = kDefaultDumpPath;
   std::filesystem::path uuid_path = kDefaultUuidPath;
   logging::LogLevel log_level = logging::LogLevel::INFO_LEVEL;
+  std::optional<std::string> alias;
 };
 
 }  // namespace config

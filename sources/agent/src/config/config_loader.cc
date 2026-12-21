@@ -25,8 +25,8 @@ namespace config {
 using logging::LogLevel;
 
 std::set<std::string_view, std::less<>> ConfigLoader::kValidTopLevelKeys = {
-    "core_affinity", "interval",    "server_address", "server_port",
-    "metrics",       "time_window", "log_level",      "uuid_path"};
+    "alias",   "core_affinity", "interval",  "server_address", "server_port",
+    "metrics", "time_window",   "log_level", "uuid_path"};
 
 // What logger should be used before config is parsed?
 // stderr logger seems like a sane fallback
@@ -56,6 +56,10 @@ Config ConfigLoader::LoadDefaultConfig() {
 
 std::string ConfigLoader::SerializeConfig(const Config& config) {
   toml::table table;
+
+  if (config.alias && !config.alias->empty()) {
+    table.insert("alias", *config.alias);
+  }
 
   bool default_affinity = true;
   for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
@@ -139,6 +143,7 @@ void ConfigLoader::LoadConfigFile(const std::filesystem::path& path,
     LoadLogging(tbl, out_config);
     logger_->SetLevel(out_config.log_level);
 
+    LoadAlias(tbl, out_config);
     LoadCoreAffinity(tbl, out_config);
     LoadInterval(tbl, out_config);
     LoadTimeWindow(tbl, out_config);
@@ -372,6 +377,30 @@ void ConfigLoader::LoadLogging(toml::table& tbl, Config& out_config) {
   } else if (tbl.contains("log_level")) {
     logger_->Log(LogLevel::ERROR_LEVEL,
                  "Invalid log_level type; expected a string");
+  }
+}
+
+void ConfigLoader::LoadAlias(toml::table& tbl, Config& out_config) {
+  if (!tbl.contains("alias")) return;
+
+  if (auto raw = tbl["alias"].value<std::string>()) {
+    auto normalized = utils::NormalizeAlias(*raw);
+    if (!normalized) {
+      logger_->Log(LogLevel::ERROR_LEVEL,
+                   "Invalid alias value; at most {} printable ASCII characters",
+                   utils::kMaxAliasLength);
+      return;
+    }
+    if (normalized->empty()) {
+      out_config.alias.reset();
+      return;
+    }
+    out_config.alias = std::move(*normalized);
+    logger_->Log(LogLevel::INFO_LEVEL, "Agent alias set to '{}'",
+                 *out_config.alias);
+  } else {
+    logger_->Log(LogLevel::ERROR_LEVEL,
+                 "Invalid alias type; expected a string");
   }
 }
 

@@ -54,7 +54,7 @@ pkgs.stdenv.mkDerivation {
     cp -r dist/. $out/share/volta-dashboard/
     {
       echo '#!/bin/sh'
-      echo 'exec ${pkgs.miniserve}/bin/miniserve --index index.html --interfaces 127.0.0.1 -p "''${PORT:-5173}" '"$out"'/share/volta-dashboard "$@"'
+      echo 'exec ${pkgs.miniserve}/bin/miniserve --index index.html --header "Cache-Control: no-cache" --interfaces 127.0.0.1 -p "''${PORT:-5173}" '"$out"'/share/volta-dashboard "$@"'
     } > $out/bin/volta-dashboard
     chmod +x $out/bin/volta-dashboard
     runHook postInstall

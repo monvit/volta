@@ -1,5 +1,5 @@
 import { fromJson } from "@bufbuild/protobuf";
-import { ListAgentsResponseSchema, type Agent } from "@/proto/gen/types/agent_pb";
+import { AgentSchema, ListAgentsResponseSchema, type Agent } from "@/proto/gen/types/agent_pb";
 import type { AnalysisRequestPayload, AnalysisResult } from "@/lib/analysis";
 
 export type { Agent };
@@ -38,6 +38,33 @@ export async function fetchAgents(baseUrl: string, signal?: AbortSignal) {
     ignoreUnknownFields: true,
   });
   return listAgentsResponse.agents;
+}
+
+/** Set or clear (empty string) a server-side alias override for an agent. */
+export async function updateAgentAlias(
+  baseUrl: string,
+  agentId: string,
+  alias: string,
+  signal?: AbortSignal,
+): Promise<Agent> {
+  const url = apiUrl(baseUrl, `/api/agents/${encodeURIComponent(agentId)}`);
+  const res = await fetch(url, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({ alias }),
+    signal,
+  });
+
+  if (!res.ok) {
+    const detail = (await res.text()).trim();
+    throw new Error(detail || `Failed to update alias (${res.status})`);
+  }
+
+  const json = await res.json();
+  return fromJson(AgentSchema, json, { ignoreUnknownFields: true });
 }
 
 /** Analyse stored metrics for an agent through the server's Analysis sidecar. */

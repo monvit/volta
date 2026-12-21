@@ -17,11 +17,13 @@ import (
 )
 
 type AgentSession struct {
-	ID     string
-	stream pb.VoltaCollector_ConnectServer
-	sendCh chan *pbt.ControlMessage
-	ctx    context.Context
-	cancel context.CancelFunc
+	ID         string
+	Hostname   string
+	AgentAlias string
+	stream     pb.VoltaCollector_ConnectServer
+	sendCh     chan *pbt.ControlMessage
+	ctx        context.Context
+	cancel     context.CancelFunc
 }
 
 func New(id string, stream pb.VoltaCollector_ConnectServer) *AgentSession {
