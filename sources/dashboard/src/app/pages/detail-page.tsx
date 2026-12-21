@@ -6,7 +6,12 @@ import {
   ClockCounterClockwiseIcon,
   PulseIcon,
 } from "@phosphor-icons/react";
-import { fetchAgentMetrics, MetricsUnavailableError, type Agent } from "@/api/client";
+import {
+  fetchAgentMetrics,
+  fetchAgentSeries,
+  MetricsUnavailableError,
+  type Agent,
+} from "@/api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -24,10 +29,17 @@ import {
   historyAnchorMs,
   isAgentOffline,
 } from "@/lib/agents";
-import { fromDatetimeLocalValue, parseMetricPoints, toDatetimeLocalValue } from "@/lib/compare";
+import {
+  fromDatetimeLocalValue,
+  parseMetricPoints,
+  toDatetimeLocalValue,
+  toRFC3339,
+} from "@/lib/compare";
 import { indexGpuGroups } from "@/lib/gpu-groups";
-import { CATEGORIES, formatMetricValue } from "@/lib/metrics";
+import { uniqueLiveSeriesFromDbKeys } from "@/lib/historical-series";
+import { CATEGORIES, formatMetricValue, historicalSeriesKey } from "@/lib/metrics";
 import { computeStats } from "@/lib/stats";
+import type { MetricType } from "@/proto/gen/types/metric_pb";
 import { useSelectedAgent } from "@/stores/agent-store";
 import { useBaseUrl } from "@/stores/connection-store";
 import { useSeries, type LiveSeries } from "@/stores/metrics-store";
@@ -92,22 +104,12 @@ export function DetailPage() {
 
 function DetailPageContent({ agent, series }: { agent: Agent; series: LiveSeries }) {
   const { setView, openDetail, openCompareMetrics } = useUiActions();
-  const allSeries = useSeries();
+  const liveSeriesMap = useSeries();
   const baseUrl = useBaseUrl();
 
   const offline = isAgentOffline(agent);
   const initialPreset = offline ? HISTORY_RANGE_PRESETS[1].ms : HISTORY_RANGE_PRESETS[0].ms;
   const initialRange = defaultHistoryRangeForAgent(agent, initialPreset);
-
-  const gpuGroupByDeviceId = useMemo(() => indexGpuGroups(Object.values(allSeries)), [allSeries]);
-
-  const siblingDevices = useMemo(() => {
-    return Object.values(allSeries)
-      .filter((s) => s.type === series.type)
-      .sort((a, b) => a.deviceId.localeCompare(b.deviceId));
-  }, [allSeries, series]);
-
-  const activeGpu = series.category === "gpu" ? gpuGroupByDeviceId.get(series.deviceId) : undefined;
 
   const [chartFilters, setChartFilters] = useState(DEFAULT_DETAIL_CHART_FILTERS);
   const [mode, setMode] = useState<DetailMode>(() => (offline ? "history" : "live"));
@@ -119,12 +121,89 @@ function DetailPageContent({ agent, series }: { agent: Agent; series: LiveSeries
   const [rangePresetMs, setRangePresetMs] = useState<number>(initialPreset);
   const [fromLocal, setFromLocal] = useState(() => toDatetimeLocalValue(initialRange.from));
   const [toLocal, setToLocal] = useState(() => toDatetimeLocalValue(initialRange.to));
+  const [historySeries, setHistorySeries] = useState<LiveSeries[]>([]);
 
-  const effectiveMode: DetailMode = offline ? "history" : mode;
   const metricType = series.type;
   const seriesDeviceId = series.deviceId;
   const agentId = agent.id;
   const lastSeenMs = agentLastSeenMs(agent);
+
+  useEffect(() => {
+    if (!offline) {
+      setHistorySeries([]);
+      return;
+    }
+
+    const fromMs = fromDatetimeLocalValue(fromLocal);
+    const toMs = fromDatetimeLocalValue(toLocal);
+    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) {
+      setHistorySeries([]);
+      return;
+    }
+
+    const controller = new AbortController();
+    const from = toRFC3339(fromMs);
+    const to = toRFC3339(toMs);
+
+    void fetchAgentSeries(baseUrl, agentId, { from, to, signal: controller.signal })
+      .then(async (keys) => {
+        const lastByKey = new Map<string, number>();
+        try {
+          const points = await fetchAgentMetrics(baseUrl, agentId, {
+            from,
+            to,
+            metricType,
+            perSeriesLimit: 1,
+            newest: true,
+            signal: controller.signal,
+          });
+          for (const point of points) {
+            lastByKey.set(
+              historicalSeriesKey(point.metric_type as MetricType, point.device_id),
+              point.value,
+            );
+          }
+        } catch {
+          if (controller.signal.aborted) return;
+        }
+        if (controller.signal.aborted) return;
+        const next = uniqueLiveSeriesFromDbKeys(keys).map((item) => ({
+          ...item,
+          last: lastByKey.get(item.key) ?? (item.key === series.key ? series.last : Number.NaN),
+        }));
+        if (!next.some((item) => item.key === series.key)) next.push(series);
+        setHistorySeries(next);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setHistorySeries([series]);
+      });
+
+    return () => controller.abort();
+  }, [agentId, baseUrl, fromLocal, metricType, offline, series, toLocal]);
+
+  const allSeries = useMemo(() => {
+    if (!offline) return liveSeriesMap;
+    const map: Record<string, LiveSeries> = {};
+    for (const item of historySeries) map[item.key] = item;
+    if (!map[series.key]) map[series.key] = series;
+    return map;
+  }, [historySeries, liveSeriesMap, offline, series]);
+
+  const gpuGroupByDeviceId = useMemo(() => {
+    if (offline && historySeries.length === 0) return new Map();
+    return indexGpuGroups(Object.values(allSeries));
+  }, [allSeries, historySeries.length, offline]);
+
+  const siblingDevices = useMemo(() => {
+    return Object.values(allSeries)
+      .filter((s) => s.type === series.type)
+      .sort((a, b) => a.deviceId.localeCompare(b.deviceId));
+  }, [allSeries, series]);
+
+  const activeGpu = series.category === "gpu" ? gpuGroupByDeviceId.get(series.deviceId) : undefined;
+
+  const effectiveMode: DetailMode = offline ? "history" : mode;
 
   const loadHistory = useCallback(
     async (signal?: AbortSignal) => {

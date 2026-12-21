@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowsLeftRightIcon, ChartLineIcon, DatabaseIcon, UsersIcon } from "@phosphor-icons/react";
 import {
   fetchAgentMetrics,
+  fetchAgentSeries,
   fetchAnalysisReport,
   MetricsUnavailableError,
   runAnalysis,
@@ -62,12 +63,13 @@ import {
   windowRangeMs,
 } from "@/lib/compare-runs";
 import { formatGpuTitle, indexGpuGroups } from "@/lib/gpu-groups";
+import { uniqueLiveSeriesFromDbKeys } from "@/lib/historical-series";
 import { formatMetricValue, getMetricMeta, isPowerMetric } from "@/lib/metrics";
 import { cn } from "@/lib/utils";
 import { MetricType } from "@/proto/gen/types/metric_pb";
 import { useAgents, useSelectedAgentId } from "@/stores/agent-store";
 import { useBaseUrl } from "@/stores/connection-store";
-import { useSeries } from "@/stores/metrics-store";
+import { useSeries, type LiveSeries } from "@/stores/metrics-store";
 import { useCompareInitialSeriesKey, useCompareMode, useUiActions } from "@/stores/ui-store";
 
 type MultiWindowPreset = "15m" | "1h" | "6h" | "custom";
@@ -184,6 +186,8 @@ export function ComparePage() {
   >([]);
   const [loadedMetric, setLoadedMetric] = useState<MetricType | null>(null);
   const [timeAxis, setTimeAxis] = useState(false);
+  const [offlineSeries, setOfflineSeries] = useState<LiveSeries[]>([]);
+  const [offlineSeriesLoading, setOfflineSeriesLoading] = useState(false);
 
   const isPower = isPowerMetric(metricType);
   const showKInput = mode === "time-shift" && isPower;
@@ -192,7 +196,57 @@ export function ComparePage() {
   const sigmaValid = Number.isFinite(sigma) && sigma > 0;
   const optionsValid = sigmaValid && kValid;
 
-  const gpuByDeviceId = useMemo(() => indexGpuGroups(Object.values(liveSeries)), [liveSeries]);
+  const selectedTimeShiftAgent = useMemo(
+    () => agents.find((a) => a.id === agentId) ?? null,
+    [agents, agentId],
+  );
+  const timeShiftOffline = mode === "time-shift" && isAgentOffline(selectedTimeShiftAgent);
+
+  useEffect(() => {
+    if (!timeShiftOffline || !agentId) {
+      setOfflineSeries([]);
+      setOfflineSeriesLoading(false);
+      return;
+    }
+
+    const aFrom = fromDatetimeLocalValue(winAFrom);
+    const aTo = fromDatetimeLocalValue(winATo);
+    const bFrom = fromDatetimeLocalValue(winBFrom);
+    const bTo = fromDatetimeLocalValue(winBTo);
+    const from = Math.min(aFrom, bFrom);
+    const to = Math.max(aTo, bTo);
+    if (![aFrom, aTo, bFrom, bTo, from, to].every(Number.isFinite) || from >= to) {
+      setOfflineSeries([]);
+      setOfflineSeriesLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setOfflineSeriesLoading(true);
+    void fetchAgentSeries(baseUrl, agentId, {
+      from: toRFC3339(from),
+      to: toRFC3339(to),
+      signal: controller.signal,
+    })
+      .then((series) => {
+        setOfflineSeries(uniqueLiveSeriesFromDbKeys(series));
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setOfflineSeries([]);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setOfflineSeriesLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [agentId, baseUrl, timeShiftOffline, winAFrom, winATo, winBFrom, winBTo]);
+
+  const seriesForDevices = useMemo(
+    () => (timeShiftOffline ? offlineSeries : Object.values(liveSeries)),
+    [liveSeries, offlineSeries, timeShiftOffline],
+  );
+  const gpuByDeviceId = useMemo(() => indexGpuGroups(seriesForDevices), [seriesForDevices]);
 
   const formatDeviceTag = useCallback(
     (deviceId: string, fallback?: string) => {
@@ -205,16 +259,16 @@ export function ComparePage() {
   );
 
   const deviceOptions = useMemo(() => {
-    if (agentId !== selectedAgentId) return [];
+    if (!timeShiftOffline && agentId !== selectedAgentId) return [];
     const devices = new Map<string, string>();
-    for (const s of Object.values(liveSeries)) {
+    for (const s of seriesForDevices) {
       if (s.type !== metricType || devices.has(s.deviceId)) continue;
       devices.set(s.deviceId, formatDeviceTag(s.deviceId, s.deviceLabel));
     }
     return [...devices.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([value, label]) => ({ value, label }));
-  }, [agentId, formatDeviceTag, liveSeries, metricType, selectedAgentId]);
+  }, [agentId, formatDeviceTag, metricType, selectedAgentId, seriesForDevices, timeShiftOffline]);
 
   const showDeviceSelect = mode === "time-shift" && deviceOptions.length > 1;
   const activeDeviceId = deviceOptions.some((d) => d.value === selectedDeviceId)
@@ -222,10 +276,6 @@ export function ComparePage() {
     : (deviceOptions[0]?.value ?? "");
   const deviceFilter = deviceOptions.length > 1 && activeDeviceId ? activeDeviceId : undefined;
   const agentLabels = useMemo(() => disambiguatedAgentLabels(agents), [agents]);
-  const selectedTimeShiftAgent = useMemo(
-    () => agents.find((a) => a.id === agentId) ?? null,
-    [agents, agentId],
-  );
 
   const timeShiftAnchorNow = useCallback(
     (target = selectedTimeShiftAgent) =>
@@ -279,8 +329,9 @@ export function ComparePage() {
   const metricOptions = useMemo(() => {
     const types = new Set<number>(COMMON_COMPARE_METRICS);
     for (const s of Object.values(liveSeries)) types.add(s.type);
+    for (const s of offlineSeries) types.add(s.type);
     return [...types].sort((a, b) => a - b);
-  }, [liveSeries]);
+  }, [liveSeries, offlineSeries]);
 
   const metricItems = useMemo(
     () =>
@@ -928,7 +979,7 @@ export function ComparePage() {
                 <div className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
-                    disabled={loading || reportLoading || !optionsValid}
+                    disabled={loading || reportLoading || !optionsValid || offlineSeriesLoading}
                     onClick={runTimeShiftCompareAndAnalyze}
                   >
                     {loading ? "Loading & analyzing…" : "Compare & Analyze"}
@@ -936,7 +987,7 @@ export function ComparePage() {
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={loading || reportLoading || !optionsValid}
+                    disabled={loading || reportLoading || !optionsValid || offlineSeriesLoading}
                     onClick={onReportClick}
                   >
                     {reportLoading ? "Generating…" : "Download PDF"}
