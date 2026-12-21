@@ -13,7 +13,10 @@ import (
 	dbstore "github.com/monvit/volta/server/internal/db"
 	eventbus "github.com/monvit/volta/server/internal/eventBus"
 	"github.com/monvit/volta/server/internal/hub"
+	"github.com/monvit/volta/server/internal/registry"
+	"github.com/monvit/volta/server/internal/session"
 	pbt "github.com/monvit/volta/server/pb/types"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestWriteJSONPassesRawMessageThrough(t *testing.T) {
@@ -29,11 +32,45 @@ func TestWriteJSONPassesRawMessageThrough(t *testing.T) {
 type testMetricStore struct {
 	points []dbstore.Point
 	query  dbstore.QueryOptions
+	agents map[string]dbstore.AgentRecord
 }
 
 func (s *testMetricStore) Query(_ context.Context, query dbstore.QueryOptions) ([]dbstore.Point, error) {
 	s.query = query
 	return s.points, nil
+}
+
+func (s *testMetricStore) UpsertAgent(_ context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error) {
+	if s.agents == nil {
+		s.agents = make(map[string]dbstore.AgentRecord)
+	}
+	rec := s.agents[id]
+	rec.ID, rec.Hostname, rec.AgentAlias, rec.LastSeen = id, hostname, agentAlias, seenAt
+	if rec.FirstSeen.IsZero() {
+		rec.FirstSeen = seenAt
+	}
+	s.agents[id] = rec
+	return rec, nil
+}
+
+func (s *testMetricStore) GetAgentsByIDs(_ context.Context, ids []string) (map[string]dbstore.AgentRecord, error) {
+	out := make(map[string]dbstore.AgentRecord, len(ids))
+	for _, id := range ids {
+		if rec, ok := s.agents[id]; ok {
+			out[id] = rec
+		}
+	}
+	return out, nil
+}
+
+func (s *testMetricStore) SetAgentUserAlias(_ context.Context, id string, userAlias *string) (dbstore.AgentRecord, error) {
+	rec, ok := s.agents[id]
+	if !ok {
+		return dbstore.AgentRecord{}, dbstore.ErrAgentNotFound
+	}
+	rec.UserAlias = userAlias
+	s.agents[id] = rec
+	return rec, nil
 }
 
 func TestAnalysisRoutesForwardOptionsAndMetrics(t *testing.T) {
@@ -137,5 +174,123 @@ func TestHandleAnalyzeRequiresDatabaseAndAnalysis(t *testing.T) {
 
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("got status %d, want 503", response.Code)
+	}
+}
+
+func TestListAgentsReturnsHostnameAndAlias(t *testing.T) {
+	reg := &registry.AgentRegistry{}
+	override := "db-override"
+	store := &testMetricStore{
+		agents: map[string]dbstore.AgentRecord{
+			"agent-b": {ID: "agent-b", Hostname: "host-b", AgentAlias: "agent-name", UserAlias: &override},
+			"agent-a": {ID: "agent-a", Hostname: "host-a", AgentAlias: "from-config"},
+		},
+	}
+
+	reg.Add(&session.AgentSession{ID: "agent-b", Hostname: "host-b", AgentAlias: "agent-name"})
+	reg.Add(&session.AgentSession{ID: "agent-a", Hostname: "host-a", AgentAlias: "from-config"})
+
+	server := NewHTTPServer(reg, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
+	server.store = store
+
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("got status %d: %s", res.Code, res.Body.String())
+	}
+
+	var list pbt.ListAgentsResponse
+	if err := protojson.Unmarshal(res.Body.Bytes(), &list); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(list.Agents) != 2 {
+		t.Fatalf("expected 2 agents, got %d", len(list.Agents))
+	}
+	if list.Agents[0].Id != "agent-a" || list.Agents[0].Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED || list.Agents[0].Alias != "from-config" || list.Agents[0].Hostname != "host-a" {
+		t.Errorf("unexpected first agent: %+v", list.Agents[0])
+	}
+	if list.Agents[1].Id != "agent-b" || list.Agents[1].Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED || list.Agents[1].Alias != "db-override" || list.Agents[1].Hostname != "host-b" {
+		t.Errorf("unexpected second agent: %+v", list.Agents[1])
+	}
+}
+
+func TestPatchAgentAliasOfflineStatusAndValidation(t *testing.T) {
+	reg := &registry.AgentRegistry{}
+	sess := &session.AgentSession{ID: "agent-1", Hostname: "workstation", AgentAlias: "from-config"}
+	reg.Add(sess)
+	store := &testMetricStore{
+		agents: map[string]dbstore.AgentRecord{
+			"agent-1": {ID: "agent-1", Hostname: "workstation", AgentAlias: "from-config"},
+		},
+	}
+
+	server := NewHTTPServer(reg, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), []string{"http://localhost:5173"})
+	server.store = store
+
+	patchAgent := func(id, body string) *pbt.Agent {
+		t.Helper()
+		res := httptest.NewRecorder()
+		server.ServeHTTP(res, httptest.NewRequest(http.MethodPatch, "/api/agents/"+id, strings.NewReader(body)))
+		if res.Code != http.StatusOK {
+			t.Fatalf("PATCH %s (%s): status %d: %s", id, body, res.Code, res.Body.String())
+		}
+		var out pbt.Agent
+		if err := protojson.Unmarshal(res.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return &out
+	}
+
+	// 1. Set a server override alias on connected agent.
+	updated := patchAgent("agent-1", `{"alias":"  lab-gpu  "}`)
+	if updated.Alias != "lab-gpu" || updated.Hostname != "workstation" || updated.Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED {
+		t.Fatalf("unexpected updated agent: %+v", updated)
+	}
+
+	// 2. Clearing via "" or null reverts to agent-reported alias.
+	for _, clearBody := range []string{`{"alias":""}`, `{"alias":null}`} {
+		override := "lab-gpu"
+		_, _ = store.SetAgentUserAlias(context.Background(), "agent-1", &override)
+		if got := patchAgent("agent-1", clearBody); got.Alias != "from-config" {
+			t.Fatalf("clear (%s): expected revert to 'from-config', got %q", clearBody, got.Alias)
+		}
+	}
+
+	// 3. Disconnected persisted agent returns 200 with AGENT_STATUS_DISCONNECTED.
+	reg.Remove(sess)
+	offline := patchAgent("agent-1", `{"alias":"offline-label"}`)
+	if offline.Alias != "offline-label" || offline.Status != pbt.AgentStatus_AGENT_STATUS_DISCONNECTED {
+		t.Fatalf("unexpected offline patch response: %+v", offline)
+	}
+
+	// 4. Invalid payloads rejected with 400; unknown agent returns 404.
+	for _, body := range []string{`{}`, `{"alias":123}`, `{"alias":"bad\nname"}`} {
+		res := httptest.NewRecorder()
+		server.ServeHTTP(res, httptest.NewRequest(http.MethodPatch, "/api/agents/agent-1", strings.NewReader(body)))
+		if res.Code != http.StatusBadRequest {
+			t.Errorf("body %s: got %d, want 400", body, res.Code)
+		}
+	}
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodPatch, "/api/agents/unknown", strings.NewReader(`{"alias":"foo"}`)))
+	if res.Code != http.StatusNotFound {
+		t.Errorf("unknown agent: got %d, want 404", res.Code)
+	}
+
+	// 5. CORS preflight permits PATCH.
+	preflight := httptest.NewRequest(http.MethodOptions, "/api/agents/agent-1", nil)
+	preflight.Header.Set("Origin", "http://localhost:5173")
+	res = httptest.NewRecorder()
+	server.ServeHTTP(res, preflight)
+	if res.Code != http.StatusNoContent || !strings.Contains(res.Header().Get("Access-Control-Allow-Methods"), "PATCH") {
+		t.Fatalf("unexpected preflight: status=%d allow=%q", res.Code, res.Header().Get("Access-Control-Allow-Methods"))
+	}
+
+	// 6. Database disabled returns 503.
+	server.store = nil
+	res = httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodPatch, "/api/agents/agent-1", strings.NewReader(`{"alias":"foo"}`)))
+	if res.Code != http.StatusServiceUnavailable {
+		t.Errorf("db disabled: got %d, want 503", res.Code)
 	}
 }

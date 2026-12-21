@@ -13,16 +13,20 @@ namespace agent {
 namespace client {
 
 ConnectReactor::ConnectReactor(IMessageHandler* handler, const std::string& id,
+                               const std::string& hostname,
+                               const std::string& alias,
                                ::volta::VoltaCollector::Stub* stub,
                                std::unique_ptr<logging::Logger> logger)
     : handler_(handler), logger_(std::move(logger)), id_(id) {
-  logger_->Log(logging::LogLevel::INFO_LEVEL,
-               "Starting ConnectReactor for agent {}", id);
+  logger_->Log(
+      logging::LogLevel::INFO_LEVEL,
+      "Starting ConnectReactor for agent {} (hostname='{}', alias='{}')", id,
+      hostname, alias);
 
   context_.AddMetadata("agent-id", id);
   stub->async()->Connect(&context_, this);
 
-  EnqueueWrite(CreateMessage(::volta::MessageType::MESSAGE_ID));
+  EnqueueWrite(CreateHelloMessage(hostname, alias));
 
   StartRead(&res_);
   StartCall();
@@ -113,6 +117,16 @@ void ConnectReactor::Write() {
     msg.set_payload(payload);
   }
 
+  return msg;
+}
+
+::volta::ControlMessage ConnectReactor::CreateHelloMessage(
+    const std::string& hostname, const std::string& alias) {
+  ::volta::ControlMessage msg;
+  msg.set_type(::volta::MessageType::MESSAGE_ID);
+  auto* hello = msg.mutable_agent_hello();
+  hello->set_hostname(hostname);
+  hello->set_alias(alias);
   return msg;
 }
 

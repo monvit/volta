@@ -54,6 +54,9 @@ int agent_mode(int argc, const char* const* argv) {
     if (cli_options->log_level) {
       agent_config.log_level = *cli_options->log_level;
     }
+    if (cli_options->alias) {
+      agent_config.alias = *cli_options->alias;
+    }
     if (cli_options->uuid_path) {
       agent_config.uuid_path = *cli_options->uuid_path;
     }
