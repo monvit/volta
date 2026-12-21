@@ -9,11 +9,15 @@ import (
 	dbstore "github.com/monvit/volta/server/internal/db"
 	eventbus "github.com/monvit/volta/server/internal/eventBus"
 	"github.com/monvit/volta/server/internal/registry"
+	"github.com/monvit/volta/server/pb"
 	pbt "github.com/monvit/volta/server/pb/types"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type fakeConnectStream struct {
+	pb.VoltaCollector_ConnectServer
 	ctx     context.Context
 	cancel  context.CancelFunc
 	recvMsg []*pbt.ControlMessage
@@ -21,12 +25,7 @@ type fakeConnectStream struct {
 	idx     int
 }
 
-func (f *fakeConnectStream) SetHeader(metadata.MD) error  { return nil }
-func (f *fakeConnectStream) SendHeader(metadata.MD) error { return nil }
-func (f *fakeConnectStream) SetTrailer(metadata.MD)       {}
-func (f *fakeConnectStream) Context() context.Context     { return f.ctx }
-func (f *fakeConnectStream) SendMsg(any) error            { return nil }
-func (f *fakeConnectStream) RecvMsg(any) error            { return nil }
+func (f *fakeConnectStream) Context() context.Context { return f.ctx }
 
 func (f *fakeConnectStream) Send(msg *pbt.ControlMessage) error {
 	f.sentMsg = append(f.sentMsg, msg)
@@ -47,28 +46,30 @@ func (f *fakeConnectStream) Recv() (*pbt.ControlMessage, error) {
 
 type fakeAgentStore struct {
 	upserted []dbstore.AgentRecord
-	override *string
+	onUpsert func(ctx context.Context, id string)
 }
 
 func (f *fakeAgentStore) Ingest(string, *pbt.MetricBatch) {}
 
-func (f *fakeAgentStore) UpsertAgent(_ context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error) {
-	rec := dbstore.AgentRecord{
-		ID:         id,
-		Hostname:   hostname,
-		AgentAlias: agentAlias,
-		UserAlias:  f.override,
-		FirstSeen:  seenAt,
-		LastSeen:   seenAt,
+func (f *fakeAgentStore) UpsertAgent(ctx context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error) {
+	if f.onUpsert != nil {
+		f.onUpsert(ctx, id)
 	}
+	rec := dbstore.AgentRecord{ID: id, Hostname: hostname, AgentAlias: agentAlias, FirstSeen: seenAt, LastSeen: seenAt}
 	f.upserted = append(f.upserted, rec)
 	return rec, nil
 }
 
-func TestConnectExtractsAgentHelloAndPersistsAlias(t *testing.T) {
+func TestConnectExtractsAgentHelloAndPersistsBeforeActivate(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
 	reg := &registry.AgentRegistry{}
-	override := "server-override"
-	store := &fakeAgentStore{override: &override}
+	var seenHiddenDuringUpsert, sawDeadline bool
+	store := &fakeAgentStore{
+		onUpsert: func(ctx context.Context, agentID string) {
+			seenHiddenDuringUpsert = reg.Get(agentID) == nil
+			_, sawDeadline = ctx.Deadline()
+		},
+	}
 	srv := &GRPCServer{
 		registry: reg,
 		bus:      eventbus.New(),
@@ -77,7 +78,7 @@ func TestConnectExtractsAgentHelloAndPersistsAlias(t *testing.T) {
 
 	baseCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ctx := metadata.NewIncomingContext(baseCtx, metadata.Pairs("agent-id", "11111111-1111-1111-1111-111111111111"))
+	ctx := metadata.NewIncomingContext(baseCtx, metadata.Pairs("agent-id", id))
 	stream := &fakeConnectStream{
 		ctx:    ctx,
 		cancel: cancel,
@@ -97,13 +98,13 @@ func TestConnectExtractsAgentHelloAndPersistsAlias(t *testing.T) {
 	// EOF ends the session right after handshake.
 	_ = srv.Connect(stream)
 
-	if len(store.upserted) != 1 {
-		t.Fatalf("expected 1 upsert, got %d", len(store.upserted))
+	if !seenHiddenDuringUpsert || !sawDeadline {
+		t.Fatalf("expected session hidden with bounded ctx during UpsertAgent (hidden=%v deadline=%v)", seenHiddenDuringUpsert, sawDeadline)
 	}
-	if store.upserted[0].Hostname != "worker-gpu-01" || store.upserted[0].AgentAlias != "lab-1" {
-		t.Fatalf("unexpected upserted record: %+v", store.upserted[0])
+	if len(store.upserted) != 1 || store.upserted[0].Hostname != "worker-gpu-01" || store.upserted[0].AgentAlias != "lab-1" {
+		t.Fatalf("unexpected upserted record: %+v", store.upserted)
 	}
-	if _, ok := reg.GetInfo("11111111-1111-1111-1111-111111111111"); ok {
+	if reg.Get(id) != nil {
 		t.Errorf("expected agent removed from registry after disconnect")
 	}
 }
@@ -132,5 +133,21 @@ func TestHandshakeBackwardCompatibleWithoutAgentHello(t *testing.T) {
 	}
 	if len(stream.sentMsg) != 1 || stream.sentMsg[0].GetPayload() != info.id {
 		t.Errorf("expected server to send generated ID back")
+	}
+}
+
+func TestHandshakeRejectsNonCanonicalUUID(t *testing.T) {
+	srv := &GRPCServer{registry: &registry.AgentRegistry{}, bus: eventbus.New()}
+
+	for _, badID := range []string{"agent-1", "11111111-1111-1111-1111-11111111111A", "{11111111-1111-1111-1111-111111111111}"} {
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("agent-id", badID))
+		stream := &fakeConnectStream{
+			ctx:     ctx,
+			recvMsg: []*pbt.ControlMessage{{Type: pbt.MessageType_MESSAGE_ID}},
+		}
+		_, err := srv.handshake(stream)
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("agent-id %q: got %v, want InvalidArgument", badID, status.Code(err))
+		}
 	}
 }

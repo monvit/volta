@@ -25,14 +25,16 @@ import (
 	"github.com/monvit/volta/server/internal/hub"
 	"github.com/monvit/volta/server/internal/logger"
 	"github.com/monvit/volta/server/internal/registry"
+	"github.com/monvit/volta/server/internal/session"
 	pbt "github.com/monvit/volta/server/pb/types"
 )
 
-// ── HTTP Server ───────────────────────────────────────────────────────────────
+// ── HTTP Server ──────────────────────────────────────────────────────────────
 
 type metricStore interface {
 	Query(context.Context, dbstore.QueryOptions) ([]dbstore.Point, error)
 	UpsertAgent(ctx context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error)
+	GetAgentsByIDs(ctx context.Context, ids []string) (map[string]dbstore.AgentRecord, error)
 	SetAgentUserAlias(ctx context.Context, id string, userAlias *string) (dbstore.AgentRecord, error)
 }
 
@@ -142,12 +144,16 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 	}
 }
 
-// ── Handlers ──────────────────────────────────────────────────────────────────
+// ── Handlers ─────────────────────────────────────────────────────────────────
 
-func toProtoAgent(id, hostname, effectiveAlias string) *pbt.Agent {
+func toProtoAgent(id, hostname, effectiveAlias string, connected bool) *pbt.Agent {
+	status := pbt.AgentStatus_AGENT_STATUS_DISCONNECTED
+	if connected {
+		status = pbt.AgentStatus_AGENT_STATUS_CONNECTED
+	}
 	return &pbt.Agent{
 		Id:       id,
-		Status:   pbt.AgentStatus_AGENT_STATUS_CONNECTED,
+		Status:   status,
 		Hostname: hostname,
 		Alias:    effectiveAlias,
 	}
@@ -155,18 +161,36 @@ func toProtoAgent(id, hostname, effectiveAlias string) *pbt.Agent {
 
 // GET /api/agents
 func (s *HTTPServer) HandleListAgents(w http.ResponseWriter, r *http.Request) {
-	var infos []registry.AgentInfo
+	var sessions []*session.AgentSession
 	if s.registry != nil {
-		infos = s.registry.ListInfo()
+		sessions = s.registry.List()
 	}
 
-	sort.Slice(infos, func(i, j int) bool {
-		return infos[i].ID < infos[j].ID
+	sort.Slice(sessions, func(i, j int) bool {
+		return sessions[i].ID < sessions[j].ID
 	})
 
-	agents := make([]*pbt.Agent, 0, len(infos))
-	for _, info := range infos {
-		agents = append(agents, toProtoAgent(info.ID, info.Hostname, info.EffectiveAlias()))
+	var persisted map[string]dbstore.AgentRecord
+	if len(sessions) > 0 && s.store != nil {
+		ids := make([]string, len(sessions))
+		for i, sess := range sessions {
+			ids[i] = sess.ID
+		}
+		var err error
+		persisted, err = s.store.GetAgentsByIDs(r.Context(), ids)
+		if err != nil {
+			logger.Warn("agent metadata lookup failed, falling back to live sessions: %v", err)
+		}
+	}
+
+	agents := make([]*pbt.Agent, 0, len(sessions))
+	for _, sess := range sessions {
+		hostname, effectiveAlias := sess.Hostname, sess.AgentAlias
+		if rec, ok := persisted[sess.ID]; ok {
+			hostname = rec.Hostname
+			effectiveAlias = rec.EffectiveAlias()
+		}
+		agents = append(agents, toProtoAgent(sess.ID, hostname, effectiveAlias, true))
 	}
 
 	writeJSON(w, http.StatusOK, &pbt.ListAgentsResponse{Agents: agents})
@@ -174,12 +198,18 @@ func (s *HTTPServer) HandleListAgents(w http.ResponseWriter, r *http.Request) {
 
 // PATCH /api/agents/{id}
 func (s *HTTPServer) HandleUpdateAgent(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		http.Error(w, "database is disabled", http.StatusServiceUnavailable)
+		return
+	}
+
 	agentID := chi.URLParam(r, "id")
 	if agentID == "" {
 		http.Error(w, "missing agent id", http.StatusBadRequest)
 		return
 	}
 
+	// Decode into a raw map so omitted "alias" (400) is distinct from explicit "alias": null (clear).
 	defer r.Body.Close()
 	var body map[string]json.RawMessage
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
@@ -211,45 +241,32 @@ func (s *HTTPServer) HandleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if s.store != nil {
-		rec, err := s.store.SetAgentUserAlias(r.Context(), agentID, userAlias)
-		if errors.Is(err, dbstore.ErrAgentNotFound) {
-			if s.registry != nil {
-				if info, known := s.registry.GetInfo(agentID); known {
-					if _, upsertErr := s.store.UpsertAgent(r.Context(), agentID, info.Hostname, info.AgentAlias, info.LastSeen); upsertErr == nil {
-						rec, err = s.store.SetAgentUserAlias(r.Context(), agentID, userAlias)
-					}
-				}
-			}
-		}
-		if errors.Is(err, dbstore.ErrAgentNotFound) {
-			http.Error(w, ErrAgentNotFound.Error(), http.StatusNotFound)
-			return
-		}
-		if err != nil {
-			logger.Error("db set agent alias failed: %v", err)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-			return
-		}
-		if s.registry != nil {
-			s.registry.SetUserAlias(agentID, userAlias)
-		}
-		writeJSON(w, http.StatusOK, toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias()))
-		return
+	var live *session.AgentSession
+	if s.registry != nil {
+		live = s.registry.Get(agentID)
 	}
 
-	if s.registry == nil {
+	rec, err := s.store.SetAgentUserAlias(r.Context(), agentID, userAlias)
+	if errors.Is(err, dbstore.ErrAgentNotFound) && live != nil {
+		// Recover if the agent connected during a transient DB outage.
+		if _, upsertErr := s.store.UpsertAgent(r.Context(), agentID, live.Hostname, live.AgentAlias, time.Now().UTC()); upsertErr != nil {
+			err = upsertErr
+		} else {
+			rec, err = s.store.SetAgentUserAlias(r.Context(), agentID, userAlias)
+		}
+	}
+	if errors.Is(err, dbstore.ErrAgentNotFound) {
 		http.Error(w, ErrAgentNotFound.Error(), http.StatusNotFound)
 		return
 	}
-
-	info, found := s.registry.SetUserAlias(agentID, userAlias)
-	if !found {
-		http.Error(w, ErrAgentNotFound.Error(), http.StatusNotFound)
+	if err != nil {
+		logger.Error("set agent alias failed: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toProtoAgent(info.ID, info.Hostname, info.EffectiveAlias()))
+	connected := s.registry != nil && s.registry.Get(agentID) != nil
+	writeJSON(w, http.StatusOK, toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias(), connected))
 }
 
 // GET /api/agents/{id}/metrics

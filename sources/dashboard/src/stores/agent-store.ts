@@ -25,14 +25,9 @@ const useAgentStore = create<AgentState>((set, get) => ({
       set({ agents, selectedAgentId: keep ? current : (agents[0]?.id ?? null) });
     },
     upsertAgent: (agent) => {
-      set((state) => {
-        const exists = state.agents.some((a) => a.id === agent.id);
-        return {
-          agents: exists
-            ? state.agents.map((a) => (a.id === agent.id ? agent : a))
-            : [...state.agents, agent],
-        };
-      });
+      set((state) => ({
+        agents: state.agents.map((a) => (a.id === agent.id ? agent : a)),
+      }));
     },
     selectAgent: (id) => set({ selectedAgentId: id }),
   },

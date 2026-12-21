@@ -1,5 +1,3 @@
-export const MAX_ALIAS_LENGTH = 64;
-
 export interface AgentLike {
   id: string;
   status: number;
@@ -65,30 +63,4 @@ export function disambiguatedAgentLabels(
     );
   }
   return out;
-}
-
-function isPrintableAscii(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code > 0x7e) return false;
-  }
-  return true;
-}
-
-const ASCII_TRIM_RE = /^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g;
-
-export function validateAliasInput(
-  raw: string,
-): { valid: true; value: string } | { valid: false; error: string } {
-  const trimmed = raw.replace(ASCII_TRIM_RE, "");
-  if (trimmed === "") {
-    return { valid: true, value: "" };
-  }
-  if (trimmed.length > MAX_ALIAS_LENGTH || !isPrintableAscii(trimmed)) {
-    return {
-      valid: false,
-      error: `Alias must be printable ASCII, at most ${MAX_ALIAS_LENGTH} characters.`,
-    };
-  }
-  return { valid: true, value: trimmed };
 }

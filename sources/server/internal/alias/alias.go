@@ -19,8 +19,9 @@ func isPrintableASCIIByte(b byte) bool {
 }
 
 // Normalize trims surrounding ASCII whitespace and validates a user- or
-// agent-supplied alias. An empty result (with nil error) represents an
-// unset/cleared alias.
+// agent-supplied alias (authoritative rules; mirrored in agent utils::NormalizeAlias
+// for local CLI/config diagnostics). An empty result (with nil error) represents
+// an unset/cleared alias.
 func Normalize(raw string) (string, error) {
 	s := strings.Trim(raw, asciiSpace)
 	if s == "" {

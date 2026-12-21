@@ -21,6 +21,8 @@ std::string GenerateUUIDv4();
 std::string GetHostname();
 // Trims ASCII whitespace. Empty input becomes "". Bytes outside printable
 // ASCII (space through ~) and more than kMaxAliasLength bytes become nullopt.
+// Mirrors Go server's internal/alias.Normalize for fail-fast CLI/config
+// feedback.
 std::optional<std::string> NormalizeAlias(std::string_view raw);
 
 }  // namespace utils

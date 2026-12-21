@@ -21,8 +21,6 @@ type AgentRecord struct {
 	LastSeen   time.Time
 }
 
-// EffectiveAlias returns the user-set alias override when present, falling back
-// to the agent-reported alias.
 func (r AgentRecord) EffectiveAlias() string {
 	if r.UserAlias != nil && *r.UserAlias != "" {
 		return *r.UserAlias
@@ -34,6 +32,9 @@ func (s *Store) UpsertAgent(ctx context.Context, id, hostname, agentAlias string
 	if _, err := uuid.Parse(id); err != nil {
 		return AgentRecord{}, fmt.Errorf("db: invalid agent id %q: %w", id, err)
 	}
+	if seenAt.IsZero() {
+		seenAt = time.Now().UTC()
+	}
 
 	var rec AgentRecord
 	err := s.pool.QueryRow(
@@ -43,7 +44,8 @@ func (s *Store) UpsertAgent(ctx context.Context, id, hostname, agentAlias string
 		 ON CONFLICT (id) DO UPDATE SET
 		     hostname    = EXCLUDED.hostname,
 		     agent_alias = EXCLUDED.agent_alias,
-		     last_seen   = EXCLUDED.last_seen
+		     first_seen  = LEAST(agents.first_seen, EXCLUDED.first_seen),
+		     last_seen   = GREATEST(agents.last_seen, EXCLUDED.last_seen)
 		 RETURNING id::text, hostname, agent_alias, user_alias, first_seen, last_seen`,
 		id, hostname, agentAlias, seenAt.UTC(),
 	).Scan(&rec.ID, &rec.Hostname, &rec.AgentAlias, &rec.UserAlias, &rec.FirstSeen, &rec.LastSeen)
@@ -51,6 +53,40 @@ func (s *Store) UpsertAgent(ctx context.Context, id, hostname, agentAlias string
 		return AgentRecord{}, fmt.Errorf("db: upsert agent %s: %w", id, err)
 	}
 	return rec, nil
+}
+
+func (s *Store) GetAgentsByIDs(ctx context.Context, ids []string) (map[string]AgentRecord, error) {
+	validIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, err := uuid.Parse(id); err == nil {
+			validIDs = append(validIDs, id)
+		}
+	}
+	if len(validIDs) == 0 {
+		return nil, nil
+	}
+
+	rows, err := s.pool.Query(
+		ctx,
+		`SELECT id::text, hostname, agent_alias, user_alias, first_seen, last_seen
+		 FROM agents
+		 WHERE id = ANY(($1::text[])::uuid[])`,
+		validIDs,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("db: get agents: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]AgentRecord, len(validIDs))
+	for rows.Next() {
+		var rec AgentRecord
+		if err := rows.Scan(&rec.ID, &rec.Hostname, &rec.AgentAlias, &rec.UserAlias, &rec.FirstSeen, &rec.LastSeen); err != nil {
+			return nil, fmt.Errorf("db: scan agent: %w", err)
+		}
+		out[rec.ID] = rec
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) SetAgentUserAlias(ctx context.Context, id string, userAlias *string) (AgentRecord, error) {

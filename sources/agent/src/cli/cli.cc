@@ -141,9 +141,8 @@ int RunVoltaCli(int argc, const char* argv[]) {
 
 void PrintAgentHelp(const char* prog) {
   std::cout << "Usage: " << prog
-            << " [--config PATH] [--log-level LEVEL] [--alias NAME] [--help]\n"
-            << " [--config PATH] [--log-level LEVEL] [--uuid-path PATH]"
-            << " [--help]\n"
+            << " [--config PATH] [--log-level LEVEL] [--alias NAME]"
+            << " [--uuid-path PATH] [--help]\n"
             << "\n"
             << "Volta monitoring agent (voltad).\n"
             << "Log levels: trace, debug, info, warning, error.\n"
@@ -196,6 +195,7 @@ std::optional<AgentOptions> ParseAgentOptions(int argc,
       auto normalized = utils::NormalizeAlias(raw);
       if (!normalized || normalized->empty()) return std::nullopt;
       opts.alias = std::move(*normalized);
+      continue;
     }
     if (arg == "--uuid-path") {
       if (i + 1 >= argc) return std::nullopt;

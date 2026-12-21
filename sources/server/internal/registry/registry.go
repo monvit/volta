@@ -2,203 +2,98 @@ package registry
 
 import (
 	"sync"
-	"time"
 
-	session "github.com/monvit/volta/server/internal/session"
+	"github.com/monvit/volta/server/internal/session"
 )
 
-type AgentInfo struct {
-	ID           string
-	Connected    bool
-	Hostname     string
-	AgentAlias   string
-	UserAlias    *string
-	FirstSeen    time.Time
-	LastSeen     time.Time
-	aliasVersion uint64
+type entry struct {
+	sess   *session.AgentSession
+	active bool
 }
 
-func (a AgentInfo) EffectiveAlias() string {
-	if a.UserAlias != nil && *a.UserAlias != "" {
-		return *a.UserAlias
-	}
-	return a.AgentAlias
-}
-
+// AgentRegistry tracks currently connected agent sessions and in-flight
+// Connect reservations. Persisted metadata lives in PostgreSQL.
 type AgentRegistry struct {
-	mu       sync.RWMutex
-	sessions map[string]*session.AgentSession
-	known    map[string]*AgentInfo
+	mu      sync.RWMutex
+	entries map[string]entry
 }
 
-func (r *AgentRegistry) ensureMapsLocked() {
-	if r.sessions == nil {
-		r.sessions = make(map[string]*session.AgentSession)
-	}
-	if r.known == nil {
-		r.known = make(map[string]*AgentInfo)
-	}
-}
-
-func cloneStringPtr(p *string) *string {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
-}
-
-func cloneInfo(info *AgentInfo, connected bool) AgentInfo {
-	return AgentInfo{
-		ID:         info.ID,
-		Connected:  connected,
-		Hostname:   info.Hostname,
-		AgentAlias: info.AgentAlias,
-		UserAlias:  cloneStringPtr(info.UserAlias),
-		FirstSeen:  info.FirstSeen,
-		LastSeen:   info.LastSeen,
-	}
-}
-
-func (r *AgentRegistry) addLocked(s *session.AgentSession, hostname, agentAlias string, seenAt time.Time) uint64 {
-	now := seenAt.UTC()
-	r.sessions[s.ID] = s
-
-	if existing, ok := r.known[s.ID]; ok {
-		existing.Hostname = hostname
-		existing.AgentAlias = agentAlias
-		existing.LastSeen = now
-		return existing.aliasVersion
-	}
-
-	r.known[s.ID] = &AgentInfo{
-		ID:         s.ID,
-		Hostname:   hostname,
-		AgentAlias: agentAlias,
-		FirstSeen:  now,
-		LastSeen:   now,
-	}
-	return 0
-}
-
-func (r *AgentRegistry) Add(s *session.AgentSession, hostname, agentAlias string, seenAt time.Time) uint64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.ensureMapsLocked()
-
-	return r.addLocked(s, hostname, agentAlias, seenAt)
-}
-
-// TryAdd registers s only if no active session already exists for s.ID.
-func (r *AgentRegistry) TryAdd(s *session.AgentSession, hostname, agentAlias string, seenAt time.Time) (uint64, bool) {
-	if s == nil {
-		return 0, false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.ensureMapsLocked()
-
-	if r.sessions[s.ID] != nil {
-		return 0, false
-	}
-	return r.addLocked(s, hostname, agentAlias, seenAt), true
-}
-
-// SyncPersisted applies persisted metadata fetched during Connect only if s is
-// still the active session. UserAlias is only updated if SetUserAlias has not
-// modified the agent's alias since expectedAliasVersion was observed.
-func (r *AgentRegistry) SyncPersisted(s *session.AgentSession, userAlias *string, firstSeen time.Time, expectedAliasVersion uint64) bool {
-	if s == nil {
+// TryReserve claims s.ID before Connect persists metadata, preventing
+// concurrent duplicate connects from racing on the metadata store.
+func (r *AgentRegistry) TryReserve(s *session.AgentSession) bool {
+	if s == nil || s.ID == "" {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	if r.sessions[s.ID] != s {
+	if _, exists := r.entries[s.ID]; exists {
 		return false
 	}
-	info, ok := r.known[s.ID]
-	if !ok {
-		return false
+	if r.entries == nil {
+		r.entries = make(map[string]entry)
 	}
-	if !firstSeen.IsZero() {
-		info.FirstSeen = firstSeen.UTC()
-	}
-	if info.aliasVersion != expectedAliasVersion {
-		return false
-	}
-	info.UserAlias = cloneStringPtr(userAlias)
+	r.entries[s.ID] = entry{sess: s}
 	return true
 }
 
-// Remove unregisters s only if s is still the active session for s.ID.
+// Activate promotes a reserved session to active so it is visible to callers.
+func (r *AgentRegistry) Activate(s *session.AgentSession) bool {
+	if s == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.entries[s.ID]; !ok || e.sess != s {
+		return false
+	}
+	r.entries[s.ID] = entry{sess: s, active: true}
+	return true
+}
+
+// Add registers s directly as active.
+func (r *AgentRegistry) Add(s *session.AgentSession) {
+	if s == nil || s.ID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.entries == nil {
+		r.entries = make(map[string]entry)
+	}
+	r.entries[s.ID] = entry{sess: s, active: true}
+}
+
+// Remove clears a pending reservation or unregisters s if it is still active.
 func (r *AgentRegistry) Remove(s *session.AgentSession) bool {
 	if s == nil {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	if r.sessions[s.ID] != s {
+	if e, ok := r.entries[s.ID]; !ok || e.sess != s {
 		return false
 	}
-	delete(r.sessions, s.ID)
-	delete(r.known, s.ID)
+	delete(r.entries, s.ID)
 	return true
 }
 
 func (r *AgentRegistry) Get(id string) *session.AgentSession {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
-	return r.sessions[id]
-}
-
-func (r *AgentRegistry) GetInfo(id string) (AgentInfo, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	info, ok := r.known[id]
-	if !ok {
-		return AgentInfo{}, false
+	if e := r.entries[id]; e.active {
+		return e.sess
 	}
-	_, connected := r.sessions[id]
-	return cloneInfo(info, connected), true
-}
-
-func (r *AgentRegistry) SetUserAlias(id string, userAlias *string) (AgentInfo, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	info, ok := r.known[id]
-	if !ok {
-		return AgentInfo{}, false
-	}
-	info.UserAlias = cloneStringPtr(userAlias)
-	info.aliasVersion++
-	_, connected := r.sessions[id]
-	return cloneInfo(info, connected), true
+	return nil
 }
 
 func (r *AgentRegistry) List() []*session.AgentSession {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
-	out := make([]*session.AgentSession, 0, len(r.sessions))
-	for _, s := range r.sessions {
-		out = append(out, s)
-	}
-	return out
-}
-
-func (r *AgentRegistry) ListInfo() []AgentInfo {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	out := make([]AgentInfo, 0, len(r.known))
-	for id, info := range r.known {
-		_, connected := r.sessions[id]
-		out = append(out, cloneInfo(info, connected))
+	out := make([]*session.AgentSession, 0, len(r.entries))
+	for _, e := range r.entries {
+		if e.active {
+			out = append(out, e.sess)
+		}
 	}
 	return out
 }

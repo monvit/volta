@@ -14,7 +14,6 @@ import (
 	"github.com/monvit/volta/server/internal/registry"
 	"github.com/monvit/volta/server/internal/session"
 	"github.com/monvit/volta/server/pb"
-	"github.com/monvit/volta/server/pb/types"
 	pbt "github.com/monvit/volta/server/pb/types"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -88,23 +87,28 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 
 	logger.Debug("(Connect) Agent %v connected (hostname=%q alias=%q)", info.id, info.hostname, info.agentAlias)
 
-	now := time.Now().UTC()
 	sess := session.New(info.id, stream)
-	aliasVer, added := s.registry.TryAdd(sess, info.hostname, info.agentAlias, now)
-	if !added {
+	sess.Hostname = info.hostname
+	sess.AgentAlias = info.agentAlias
+	if !s.registry.TryReserve(sess) {
 		return status.Errorf(codes.AlreadyExists, "agent with ID %v already exists", info.id)
 	}
 	defer s.registry.Remove(sess)
 
 	if s.store != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), agentDBTimeout)
-		rec, err := s.store.UpsertAgent(ctx, info.id, info.hostname, info.agentAlias, now)
+		ctx, cancel := context.WithTimeout(stream.Context(), agentDBTimeout)
+		_, err := s.store.UpsertAgent(ctx, info.id, info.hostname, info.agentAlias, time.Now().UTC())
 		cancel()
 		if err != nil {
+			if stream.Context().Err() != nil {
+				return status.FromContextError(stream.Context().Err()).Err()
+			}
 			logger.Warn("(Connect) Failed to persist agent %v metadata: %v", info.id, err)
-		} else {
-			s.registry.SyncPersisted(sess, rec.UserAlias, rec.FirstSeen, aliasVer)
 		}
+	}
+
+	if !s.registry.Activate(sess) {
+		return status.Errorf(codes.Internal, "failed to activate session for agent %v", info.id)
 	}
 
 	err = sess.Run()
@@ -165,9 +169,10 @@ func (s *GRPCServer) handshake(stream pb.VoltaCollector_ConnectServer) (handshak
 		}
 
 		if id != "" {
-			if s.registry.Get(id) != nil {
-				return handshakeInfo{}, status.Errorf(codes.AlreadyExists,
-					"agent with ID %v already exists", id)
+			parsed, err := uuid.Parse(id)
+			if err != nil || parsed.String() != id {
+				return handshakeInfo{}, status.Errorf(codes.InvalidArgument,
+					"invalid agent-id %q: must be a canonical UUID", id)
 			}
 		} else {
 			id = uuid.New().String()
@@ -229,7 +234,7 @@ func (s *GRPCServer) StreamMetrics(stream pb.VoltaCollector_StreamMetricsServer)
 			s.store.Ingest(id, batch)
 		}
 
-		ack := &types.BatchAck{
+		ack := &pbt.BatchAck{
 			BatchId:         batch.Id,
 			SamplesReceived: uint64(len(batch.Values)),
 		}

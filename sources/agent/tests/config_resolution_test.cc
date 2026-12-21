@@ -168,6 +168,22 @@ TEST_F(ConfigResolutionTest, ParseAgentOptions) {
 
   const char* argv8[] = {"prog", "--log-level", "invalid"};
   EXPECT_FALSE(cli::ParseAgentOptions(3, argv8).has_value());
+
+  const char* argv9[] = {"prog", "--alias", "  lab-box  "};
+  auto o9 = cli::ParseAgentOptions(3, argv9);
+  ASSERT_TRUE(o9.has_value());
+  EXPECT_EQ(o9->alias, "lab-box");
+
+  const char* argv10[] = {"prog", "--alias=lab-2"};
+  auto o10 = cli::ParseAgentOptions(2, argv10);
+  ASSERT_TRUE(o10.has_value());
+  EXPECT_EQ(o10->alias, "lab-2");
+
+  const char* argv11[] = {"prog", "--alias=węzeł-2"};
+  EXPECT_FALSE(cli::ParseAgentOptions(2, argv11).has_value());
+
+  const char* argv12[] = {"prog", "--alias="};
+  EXPECT_FALSE(cli::ParseAgentOptions(2, argv12).has_value());
 }
 
 TEST_F(ConfigResolutionTest, ResolutionPrecedence) {
@@ -283,53 +299,22 @@ TEST_F(ConfigResolutionTest, LoadsAndSerializesAlias) {
 
 TEST_F(ConfigResolutionTest, RejectsInvalidAliasInConfig) {
   const std::string too_long(utils::kMaxAliasLength + 1, 'a');
-  const auto long_path =
-      WriteFile(tmp_.path(), "long.conf", "alias = \"" + too_long + "\"\n");
-  EXPECT_FALSE(ConfigLoader::LoadConfig(long_path).alias.has_value());
-
-  const auto ctrl_path =
-      WriteFile(tmp_.path(), "ctrl.conf", "alias = \"node\\n1\"\n");
-  EXPECT_FALSE(ConfigLoader::LoadConfig(ctrl_path).alias.has_value());
-
-  const auto empty_path =
-      WriteFile(tmp_.path(), "empty.conf", "alias = \"   \"\n");
-  EXPECT_FALSE(ConfigLoader::LoadConfig(empty_path).alias.has_value());
+  EXPECT_FALSE(
+      ConfigLoader::LoadConfig(
+          WriteFile(tmp_.path(), "long.conf", "alias = \"" + too_long + "\"\n"))
+          .alias.has_value());
+  EXPECT_FALSE(ConfigLoader::LoadConfig(WriteFile(tmp_.path(), "ctrl.conf",
+                                                  "alias = \"node\\n1\"\n"))
+                   .alias.has_value());
+  EXPECT_FALSE(ConfigLoader::LoadConfig(
+                   WriteFile(tmp_.path(), "empty.conf", "alias = \"   \"\n"))
+                   .alias.has_value());
 
   const std::string max_len(utils::kMaxAliasLength, 'a');
-  const auto max_path =
-      WriteFile(tmp_.path(), "max.conf", "alias = \"  " + max_len + "  \"\n");
-  const auto max_loaded = ConfigLoader::LoadConfig(max_path);
+  const auto max_loaded = ConfigLoader::LoadConfig(
+      WriteFile(tmp_.path(), "max.conf", "alias = \"  " + max_len + "  \"\n"));
   ASSERT_TRUE(max_loaded.alias.has_value());
   EXPECT_EQ(*max_loaded.alias, max_len);
-}
-
-TEST_F(ConfigResolutionTest, ParseAgentOptionsSupportsAlias) {
-  {
-    const char* argv[] = {"voltad", "--alias", "  lab-box  "};
-    auto opts = cli::ParseAgentOptions(3, argv);
-    ASSERT_TRUE(opts.has_value());
-    ASSERT_TRUE(opts->alias.has_value());
-    EXPECT_EQ(*opts->alias, "lab-box");
-  }
-  {
-    const char* argv[] = {"voltad", "--alias=lab-2"};
-    auto opts = cli::ParseAgentOptions(2, argv);
-    ASSERT_TRUE(opts.has_value());
-    ASSERT_TRUE(opts->alias.has_value());
-    EXPECT_EQ(*opts->alias, "lab-2");
-  }
-  {
-    const char* argv[] = {"voltad", "--alias=węzeł-2"};
-    EXPECT_FALSE(cli::ParseAgentOptions(2, argv).has_value());
-  }
-  {
-    const char* argv[] = {"voltad", "--alias="};
-    EXPECT_FALSE(cli::ParseAgentOptions(2, argv).has_value());
-  }
-  {
-    const char* argv[] = {"voltad", "--alias", "bad\nname"};
-    EXPECT_FALSE(cli::ParseAgentOptions(3, argv).has_value());
-  }
 }
 
 }  // namespace

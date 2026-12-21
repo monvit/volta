@@ -1,31 +1,20 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   ArrowsClockwiseIcon,
   ArrowsLeftRightIcon,
   CaretLeftIcon,
   ChartLineIcon,
-  CheckIcon,
-  PencilSimpleIcon,
   PulseIcon,
   SquaresFourIcon,
-  XIcon,
 } from "@phosphor-icons/react";
-import { fetchAgents, updateAgentAlias, type Agent } from "@/api/client";
+import { fetchAgents } from "@/api/client";
 import { ModeToggle } from "@/components/mode-toggle";
 import { StatusDot, type StatusTone } from "@/components/status-dot";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
+import { AgentAliasControl } from "@/features/agents/agent-alias-control";
 import { AgentSelector } from "@/features/agents/agent-selector";
 import { useMetricStream } from "@/features/metrics/use-metric-stream";
-import {
-  MAX_ALIAS_LENGTH,
-  agentDisplayName,
-  agentHasFriendlyName,
-  agentTooltip,
-  validateAliasInput,
-} from "@/lib/agents";
 import { cn } from "@/lib/utils";
 import { useAgentActions, useSelectedAgent } from "@/stores/agent-store";
 import { useBaseUrl, useConnectionActions } from "@/stores/connection-store";
@@ -173,121 +162,6 @@ function Sidebar() {
   );
 }
 
-function AgentAliasControl({ agent }: { agent: Agent }) {
-  const baseUrl = useBaseUrl();
-  const { upsertAgent } = useAgentActions();
-
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const startEdit = () => {
-    setEditing(true);
-    setDraft(agent.alias || "");
-    setError(null);
-  };
-
-  const cancelEdit = () => {
-    setEditing(false);
-    setDraft("");
-    setError(null);
-  };
-
-  const commitEdit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (saving) return;
-
-    const checked = validateAliasInput(draft);
-    if (!checked.valid) {
-      setError(checked.error);
-      return;
-    }
-
-    setSaving(true);
-    setError(null);
-    try {
-      const updated = await updateAgentAlias(baseUrl, agent.id, checked.value);
-      upsertAgent(updated);
-      setEditing(false);
-      setDraft("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  if (editing) {
-    return (
-      <form onSubmit={(e) => void commitEdit(e)} className="flex min-w-0 items-center gap-1.5">
-        <Input
-          autoFocus
-          value={draft}
-          maxLength={MAX_ALIAS_LENGTH}
-          disabled={saving}
-          onChange={(e) => {
-            setDraft(e.target.value);
-            if (error) setError(null);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") cancelEdit();
-          }}
-          placeholder={agent.hostname || "Alias (empty resets)"}
-          aria-label="Edit selected agent alias"
-          className="h-7 w-40 px-2 text-xs sm:w-48"
-        />
-        <Button
-          type="submit"
-          size="icon-xs"
-          variant="secondary"
-          disabled={saving}
-          aria-label="Save alias"
-        >
-          <CheckIcon className="size-3.5" />
-        </Button>
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          disabled={saving}
-          onClick={cancelEdit}
-          aria-label="Cancel rename"
-        >
-          <XIcon className="size-3.5" />
-        </Button>
-        {error && <span className="text-xs text-destructive">{error}</span>}
-      </form>
-    );
-  }
-
-  return (
-    <div className="flex min-w-0 items-center gap-1.5">
-      <Badge
-        variant="outline"
-        className={cn(
-          "max-w-44 truncate sm:max-w-none",
-          !agentHasFriendlyName(agent) && "font-mono",
-        )}
-        title={agentTooltip(agent)}
-      >
-        {agentDisplayName(agent)}
-      </Badge>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        className="shrink-0"
-        onClick={startEdit}
-        aria-label="Rename selected agent"
-        title="Rename agent alias"
-      >
-        <PencilSimpleIcon className="size-3.5" />
-      </Button>
-    </div>
-  );
-}
-
 interface DashboardLayoutProps {
   children: ReactNode;
 }
@@ -305,7 +179,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4 sm:gap-3 sm:px-6">
           <h1 className="shrink-0 font-heading text-sm font-medium">{VIEW_TITLE[view]}</h1>
-          {selectedAgent && <AgentAliasControl key={selectedAgent.id} agent={selectedAgent} />}
+          {selectedAgent && <AgentAliasControl agent={selectedAgent} />}
           {reconnecting && (
             <span className="flex items-center gap-1.5 text-xs text-amber-400">
               <ArrowsClockwiseIcon className="size-3.5 animate-spin" />
