@@ -399,21 +399,6 @@ func buildMetricsQuery(o QueryOptions) (string, []any) {
 func buildPerSeriesMetricsQuery(o QueryOptions) (string, []any) {
 	args := []any{o.AgentID, o.From, o.To}
 	seriesFilter, args := appendMetricFilters("", args, o)
-
-	if o.PerSeriesLimit == 1 {
-		q := fmt.Sprintf(`SELECT ts, agent_id, metric_type, device_id, value
-		FROM (
-			SELECT DISTINCT ON (agent_id, metric_type, device_id)
-				ts, agent_id, metric_type, device_id, value
-			FROM metrics
-			WHERE agent_id = $1 AND ts >= $2 AND ts <= $3%s
-			ORDER BY agent_id, metric_type, device_id, ts DESC
-		) latest
-		ORDER BY ts DESC, metric_type DESC, device_id DESC
-		LIMIT %d`, seriesFilter, o.Limit)
-		return q, args
-	}
-
 	args = append(args, o.PerSeriesLimit)
 	perSeriesArg := len(args)
 
