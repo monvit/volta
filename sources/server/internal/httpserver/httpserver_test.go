@@ -201,11 +201,12 @@ func TestHandleAnalyzeRequiresDatabaseAndAnalysis(t *testing.T) {
 }
 
 func TestHandleAgentMetricsForwardsDeviceID(t *testing.T) {
+	const agentID = "11111111-1111-1111-1111-111111111111"
 	store := &testMetricStore{}
 	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
 	server.store = store
 
-	req := httptest.NewRequest(http.MethodGet, "/api/agents/agent-1/metrics?metric_type=200&device_id=gpu:0000:02:00.0&limit=500", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/metrics?metric_type=200&device_id=gpu:0000:02:00.0&limit=500", nil)
 	res := httptest.NewRecorder()
 	server.ServeHTTP(res, req)
 
@@ -236,7 +237,7 @@ func TestAnalysisFiltersByDeviceID(t *testing.T) {
 	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(true, sidecar.URL, time.Second, 100), nil)
 	server.store = store
 
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/agent-1/analyze", strings.NewReader(`{"metric_types":[200],"device_id":"gpu:0000:02:00.0"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/agents/11111111-1111-1111-1111-111111111111/analyze", strings.NewReader(`{"metric_types":[200],"device_id":"gpu:0000:02:00.0"}`))
 	res := httptest.NewRecorder()
 	server.ServeHTTP(res, req)
 

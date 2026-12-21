@@ -107,8 +107,7 @@ function DetailPageContent({ agent, series }: { agent: Agent; series: LiveSeries
       .sort((a, b) => a.deviceId.localeCompare(b.deviceId));
   }, [allSeries, series]);
 
-  const activeGpu =
-    series.category === "gpu" ? gpuGroupByDeviceId.get(series.deviceId) : undefined;
+  const activeGpu = series.category === "gpu" ? gpuGroupByDeviceId.get(series.deviceId) : undefined;
 
   const [chartFilters, setChartFilters] = useState(DEFAULT_DETAIL_CHART_FILTERS);
   const [mode, setMode] = useState<DetailMode>(() => (offline ? "history" : "live"));
@@ -315,7 +314,7 @@ function DetailPageContent({ agent, series }: { agent: Agent; series: LiveSeries
                 type="button"
                 size="xs"
                 variant={isActive ? "secondary" : "outline"}
-                onClick={() => openDetail(sibling.key, sibling)}
+                onClick={() => openDetail(sibling.key, agent.id, sibling)}
                 title={gpu?.pciAddress ?? sibling.deviceLabel}
                 className="gap-1.5"
               >

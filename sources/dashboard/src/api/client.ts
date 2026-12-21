@@ -182,7 +182,16 @@ export async function fetchAgentSeries(
 export async function fetchAgentMetrics(
   baseUrl: string,
   agentId: string,
-  { from, to, metricType, deviceId, limit, newest, perSeriesLimit, signal }: FetchAgentMetricsOptions,
+  {
+    from,
+    to,
+    metricType,
+    deviceId,
+    limit,
+    newest,
+    perSeriesLimit,
+    signal,
+  }: FetchAgentMetricsOptions,
 ): Promise<AgentMetricPoint[]> {
   const params = new URLSearchParams({
     from,

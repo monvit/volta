@@ -19,11 +19,7 @@ import { formatAnalysisKeyLabel } from "@/lib/analysis";
 import { fromDatetimeLocalValue, toDatetimeLocalValue, toRFC3339 } from "@/lib/compare";
 import { WINDOW_MS } from "@/lib/compare-runs";
 import { formatGpuTitle, indexGpuGroups } from "@/lib/gpu-groups";
-import {
-  getMetricMeta,
-  historicalAnalysisSeriesKey,
-  historicalSeriesKey,
-} from "@/lib/metrics";
+import { getMetricMeta, historicalAnalysisSeriesKey, historicalSeriesKey } from "@/lib/metrics";
 import { cn } from "@/lib/utils";
 import type { MetricType } from "@/proto/gen/types/metric_pb";
 import {
@@ -173,7 +169,7 @@ export function MultiMetricAnalysis({ initialSeriesKey }: MultiMetricAnalysisPro
               analysisKey,
               type,
               category: meta.category,
-              deviceId: p.device_id && p.device_id !== "" ? p.device_id : "system",
+              deviceId: s.device_id && s.device_id !== "" ? s.device_id : "system",
               label: meta.label,
             });
           }
