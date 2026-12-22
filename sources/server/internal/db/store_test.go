@@ -149,7 +149,7 @@ func TestBuildMetricsQueryDeviceID(t *testing.T) {
 	if len(argsSys) != 3 {
 		t.Fatalf("unexpected system args: %+v", argsSys)
 	}
-	if !strings.Contains(qSys, "device_id IS NULL OR device_id = '' OR device_id = 'system'") {
+	if !strings.Contains(qSys, "device_id IN ('', 'system')") {
 		t.Fatalf("unexpected system query: %s", qSys)
 	}
 }

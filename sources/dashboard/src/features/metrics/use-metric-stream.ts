@@ -2,26 +2,29 @@ import { useEffect } from "react";
 import { fromBinary } from "@bufbuild/protobuf";
 import { MetricBatchSchema } from "@/proto/gen/types/metric_pb";
 import { fetchAgents, startStream, wsUrl } from "@/api/client";
+import { isAgentOnline } from "@/lib/agents";
 import { useBaseUrl, useIsConnected } from "@/stores/connection-store";
-import { agentActions, useSelectedAgentId } from "@/stores/agent-store";
+import { agentActions, useSelectedAgent } from "@/stores/agent-store";
 import { metricsActions } from "@/stores/metrics-store";
 
 const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 30000;
 
 /**
- * Subscribes to the selected agent's live `MetricBatch` stream: open /ws first,
- * then POST /stream so opening batches aren't missed. Reconnects with exponential
- * backoff and refreshes the agent list on every successful (re)connect. Stream
- * status is published to the metrics store. Mount once near the app root.
+ * Subscribes to the selected online agent's live `MetricBatch` stream: open /ws
+ * first, then POST /stream so opening batches aren't missed. Offline agents do
+ * not open a live socket (their views read from historical storage instead).
  */
 export function useMetricStream() {
   const baseUrl = useBaseUrl();
   const connected = useIsConnected();
-  const agentId = useSelectedAgentId();
+  const selectedAgent = useSelectedAgent();
+  const agentId = selectedAgent?.id ?? null;
+  const online = isAgentOnline(selectedAgent);
 
   useEffect(() => {
-    if (!connected || !agentId) {
+    if (!connected || !agentId || !online) {
+      metricsActions.reset();
       metricsActions.setStreamStatus("idle");
       return;
     }
@@ -73,7 +76,18 @@ export function useMetricStream() {
       ws.onclose = () => {
         if (disposed) return;
         socket = null;
-        scheduleReconnect();
+        void fetchAgents(baseUrl)
+          .then((agents) => {
+            if (disposed) return;
+            agentActions.setAgents(agents);
+            const current = agents.find((a) => a.id === agentId);
+            if (isAgentOnline(current)) {
+              scheduleReconnect();
+            }
+          })
+          .catch(() => {
+            scheduleReconnect();
+          });
       };
     }
 
@@ -88,5 +102,5 @@ export function useMetricStream() {
       }
       metricsActions.setStreamStatus("idle");
     };
-  }, [baseUrl, connected, agentId]);
+  }, [baseUrl, connected, agentId, online]);
 }

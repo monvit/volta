@@ -84,7 +84,6 @@ func main() {
 		time.Duration(cfg.Analysis.Timeout)*time.Second,
 		cfg.Analysis.MaxRows,
 	)
-	go hub.Run()
 
 	if analyzer.Enabled() {
 		logger.Info("analysis sidecar configured at %v", cfg.Analysis.URL)
@@ -147,11 +146,11 @@ func main() {
 		grpcSrv.Stop()
 	}
 
-	hub.Close()
-
 	if err := srv.Shutdown(ctx); err != nil {
 		logger.Error("HTTP shutdown error: %v", err)
 	}
+
+	hub.Close()
 
 	logger.Info("shutdown complete")
 }

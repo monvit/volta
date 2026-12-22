@@ -22,13 +22,15 @@ import (
 )
 
 const (
-	HANDSHAKE_TIMEOUT = 5 * time.Second
-	agentDBTimeout    = 3 * time.Second
+	HANDSHAKE_TIMEOUT       = 5 * time.Second
+	agentDBTimeout          = 3 * time.Second
+	defaultLastSeenInterval = 30 * time.Second
 )
 
 type agentStore interface {
 	Ingest(agentID string, batch *pbt.MetricBatch)
 	UpsertAgent(ctx context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error)
+	TouchAgentLastSeen(ctx context.Context, id string, seenAt time.Time) error
 }
 
 type GRPCServer struct {
@@ -93,7 +95,24 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 	if !s.registry.TryReserve(sess) {
 		return status.Errorf(codes.AlreadyExists, "agent with ID %v already exists", info.id)
 	}
-	defer s.registry.Remove(sess)
+	defer func() {
+		seenAt := time.Now().UTC()
+		_, wasActive := s.registry.RemoveWithHook(sess, func() {
+			if s.bus != nil {
+				s.bus.CloseAgent(info.id)
+			}
+		})
+		if !wasActive {
+			return
+		}
+		if s.store != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), agentDBTimeout)
+			if err := s.store.TouchAgentLastSeen(ctx, info.id, seenAt); err != nil {
+				logger.Warn("(Connect) Failed to update last_seen for agent %v: %v", info.id, err)
+			}
+			cancel()
+		}
+	}()
 
 	if s.store != nil {
 		ctx, cancel := context.WithTimeout(stream.Context(), agentDBTimeout)
@@ -109,6 +128,32 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 
 	if !s.registry.Activate(sess) {
 		return status.Errorf(codes.Internal, "failed to activate session for agent %v", info.id)
+	}
+
+	if s.store != nil {
+		hbCtx, hbCancel := context.WithCancel(context.Background())
+		hbDone := make(chan struct{})
+		go func() {
+			defer close(hbDone)
+			ticker := time.NewTicker(defaultLastSeenInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbCtx.Done():
+					return
+				case t := <-ticker.C:
+					ctx, cancel := context.WithTimeout(hbCtx, agentDBTimeout)
+					if err := s.store.TouchAgentLastSeen(ctx, info.id, t.UTC()); err != nil && hbCtx.Err() == nil {
+						logger.Warn("(Connect) Failed to refresh last_seen for agent %v: %v", info.id, err)
+					}
+					cancel()
+				}
+			}
+		}()
+		defer func() {
+			hbCancel()
+			<-hbDone
+		}()
 	}
 
 	err = sess.Run()

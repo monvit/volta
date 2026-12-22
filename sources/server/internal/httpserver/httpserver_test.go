@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/monvit/volta/server/internal/analysis"
+	commandrouter "github.com/monvit/volta/server/internal/commandRouter"
 	dbstore "github.com/monvit/volta/server/internal/db"
 	eventbus "github.com/monvit/volta/server/internal/eventBus"
 	"github.com/monvit/volta/server/internal/hub"
@@ -31,6 +32,7 @@ func TestWriteJSONPassesRawMessageThrough(t *testing.T) {
 
 type testMetricStore struct {
 	points []dbstore.Point
+	series []dbstore.SeriesKey
 	query  dbstore.QueryOptions
 	agents map[string]dbstore.AgentRecord
 }
@@ -38,6 +40,19 @@ type testMetricStore struct {
 func (s *testMetricStore) Query(_ context.Context, query dbstore.QueryOptions) ([]dbstore.Point, error) {
 	s.query = query
 	return s.points, nil
+}
+
+func (s *testMetricStore) ListSeries(_ context.Context, agentID string, from, to time.Time) ([]dbstore.SeriesKey, error) {
+	s.query.AgentID, s.query.From, s.query.To = agentID, from, to
+	return s.series, nil
+}
+
+func (s *testMetricStore) ListAgents(_ context.Context) ([]dbstore.AgentRecord, error) {
+	out := make([]dbstore.AgentRecord, 0, len(s.agents))
+	for _, rec := range s.agents {
+		out = append(out, rec)
+	}
+	return out, nil
 }
 
 func (s *testMetricStore) UpsertAgent(_ context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error) {
@@ -93,20 +108,21 @@ func TestAnalysisRoutesForwardOptionsAndMetrics(t *testing.T) {
 			}))
 			defer sidecar.Close()
 
+			const agentID = "11111111-1111-1111-1111-111111111111"
 			store := &testMetricStore{points: []dbstore.Point{
 				{TS: time.Unix(1, 0), MetricType: int16(pbt.MetricType_METRIC_TYPE_CPU_UTILIZATION), Value: 42},
 				{TS: time.Unix(2, 0), MetricType: int16(pbt.MetricType_METRIC_TYPE_CPU_TEMPERATURE), Value: 55},
 			}}
 			server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(true, sidecar.URL, time.Second, 100), nil)
 			server.store = store
-			request := httptest.NewRequest(http.MethodPost, "/api/agents/agent-1/"+route, strings.NewReader(`{"metric_types":[103],"sma_period":3,"ema_period":5}`))
+			request := httptest.NewRequest(http.MethodPost, "/api/agents/"+agentID+"/"+route, strings.NewReader(`{"metric_types":[103],"sma_period":3,"ema_period":5}`))
 			response := httptest.NewRecorder()
 			server.ServeHTTP(response, request)
 
 			if response.Code != http.StatusOK {
 				t.Fatalf("status %d: %s", response.Code, response.Body)
 			}
-			if store.query.AgentID != "agent-1" || store.query.Limit != 100 || !store.query.Newest {
+			if store.query.AgentID != agentID || store.query.Limit != 100 || !store.query.Newest {
 				t.Errorf("unexpected query: %+v", store.query)
 			}
 			if len(store.query.MetricTypes) != 1 || store.query.MetricTypes[0] != int16(pbt.MetricType_METRIC_TYPE_CPU_UTILIZATION) {
@@ -132,6 +148,7 @@ func TestAnalysisRoutesForwardOptionsAndMetrics(t *testing.T) {
 }
 
 func TestAnalysisRoutesValidatePeriods(t *testing.T) {
+	const agentID = "11111111-1111-1111-1111-111111111111"
 	store := &testMetricStore{}
 	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(true, "http://localhost:8000", time.Second, 100), nil)
 	server.store = store
@@ -146,19 +163,25 @@ func TestAnalysisRoutesValidatePeriods(t *testing.T) {
 			`{"energy_baselines":{"METRIC_TYPE_GPU_POWER@gpu:0":{"energy_j":0,"duration_sec":1}}}`,
 		} {
 			response := httptest.NewRecorder()
-			server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/agents/1/"+route, strings.NewReader(body)))
+			server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/agents/"+agentID+"/"+route, strings.NewReader(body)))
 			if response.Code != http.StatusBadRequest {
 				t.Errorf("%s %s: got %d, want 400", route, body, response.Code)
 			}
+		}
+		badID := httptest.NewRecorder()
+		server.ServeHTTP(badID, httptest.NewRequest(http.MethodPost, "/api/agents/not-a-uuid/"+route, strings.NewReader(`{}`)))
+		if badID.Code != http.StatusBadRequest {
+			t.Errorf("%s bad uuid: got %d, want 400", route, badID.Code)
 		}
 	}
 }
 
 func TestAnalyzeRejectsPairWithoutSeriesKey(t *testing.T) {
+	const agentID = "11111111-1111-1111-1111-111111111111"
 	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(true, "http://localhost:8000", time.Second, 10), nil)
 	server.store = &testMetricStore{}
 	response := httptest.NewRecorder()
-	server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/agents/agent-1/analyze", strings.NewReader(`{"pairs":[["cpu","power"]]}`)))
+	server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/agents/"+agentID+"/analyze", strings.NewReader(`{"pairs":[["cpu","power"]]}`)))
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("got status %d, want 400", response.Code)
 	}
@@ -178,11 +201,12 @@ func TestHandleAnalyzeRequiresDatabaseAndAnalysis(t *testing.T) {
 }
 
 func TestHandleAgentMetricsForwardsDeviceID(t *testing.T) {
+	const agentID = "11111111-1111-1111-1111-111111111111"
 	store := &testMetricStore{}
 	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
 	server.store = store
 
-	req := httptest.NewRequest(http.MethodGet, "/api/agents/agent-1/metrics?metric_type=200&device_id=gpu:0000:02:00.0&limit=500", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/metrics?metric_type=200&device_id=gpu:0000:02:00.0&limit=500", nil)
 	res := httptest.NewRecorder()
 	server.ServeHTTP(res, req)
 
@@ -213,7 +237,7 @@ func TestAnalysisFiltersByDeviceID(t *testing.T) {
 	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(true, sidecar.URL, time.Second, 100), nil)
 	server.store = store
 
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/agent-1/analyze", strings.NewReader(`{"metric_types":[200],"device_id":"gpu:0000:02:00.0"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/agents/11111111-1111-1111-1111-111111111111/analyze", strings.NewReader(`{"metric_types":[200],"device_id":"gpu:0000:02:00.0"}`))
 	res := httptest.NewRecorder()
 	server.ServeHTTP(res, req)
 
@@ -228,18 +252,34 @@ func TestAnalysisFiltersByDeviceID(t *testing.T) {
 	}
 }
 
-func TestListAgentsReturnsHostnameAndAlias(t *testing.T) {
+func TestListAgentsMergesConnectedAndOfflineFromDB(t *testing.T) {
 	reg := &registry.AgentRegistry{}
+	tOnline := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	tOffline := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
 	override := "db-override"
+
+	reg.Add(&session.AgentSession{ID: "agent-online", Hostname: "host-online", AgentAlias: "agent-name"})
+	reg.Add(&session.AgentSession{ID: "agent-live-only", Hostname: "host-live", AgentAlias: "live-box"})
+
 	store := &testMetricStore{
 		agents: map[string]dbstore.AgentRecord{
-			"agent-b": {ID: "agent-b", Hostname: "host-b", AgentAlias: "agent-name", UserAlias: &override},
-			"agent-a": {ID: "agent-a", Hostname: "host-a", AgentAlias: "from-config"},
+			"agent-online": {
+				ID:         "agent-online",
+				Hostname:   "host-online",
+				AgentAlias: "agent-name",
+				UserAlias:  &override,
+				FirstSeen:  tOnline,
+				LastSeen:   tOnline,
+			},
+			"agent-offline": {
+				ID:         "agent-offline",
+				Hostname:   "host-offline",
+				AgentAlias: "offline-box",
+				FirstSeen:  tOffline,
+				LastSeen:   tOffline,
+			},
 		},
 	}
-
-	reg.Add(&session.AgentSession{ID: "agent-b", Hostname: "host-b", AgentAlias: "agent-name"})
-	reg.Add(&session.AgentSession{ID: "agent-a", Hostname: "host-a", AgentAlias: "from-config"})
 
 	server := NewHTTPServer(reg, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
 	server.store = store
@@ -254,14 +294,20 @@ func TestListAgentsReturnsHostnameAndAlias(t *testing.T) {
 	if err := protojson.Unmarshal(res.Body.Bytes(), &list); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if len(list.Agents) != 2 {
-		t.Fatalf("expected 2 agents, got %d", len(list.Agents))
+	if len(list.Agents) != 3 {
+		t.Fatalf("expected 3 agents, got %d", len(list.Agents))
 	}
-	if list.Agents[0].Id != "agent-a" || list.Agents[0].Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED || list.Agents[0].Alias != "from-config" || list.Agents[0].Hostname != "host-a" {
+	if list.Agents[0].Id != "agent-online" || list.Agents[0].Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED || list.Agents[0].Alias != "db-override" || list.Agents[0].Hostname != "host-online" {
 		t.Errorf("unexpected first agent: %+v", list.Agents[0])
 	}
-	if list.Agents[1].Id != "agent-b" || list.Agents[1].Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED || list.Agents[1].Alias != "db-override" || list.Agents[1].Hostname != "host-b" {
+	if list.Agents[1].Id != "agent-live-only" || list.Agents[1].Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED || list.Agents[1].Alias != "live-box" || list.Agents[1].Hostname != "host-live" {
 		t.Errorf("unexpected second agent: %+v", list.Agents[1])
+	}
+	if list.Agents[2].Id != "agent-offline" || list.Agents[2].Status != pbt.AgentStatus_AGENT_STATUS_DISCONNECTED || list.Agents[2].Alias != "offline-box" || list.Agents[2].Hostname != "host-offline" {
+		t.Errorf("unexpected third agent: %+v", list.Agents[2])
+	}
+	if list.Agents[2].LastSeen == nil || !list.Agents[2].LastSeen.AsTime().Equal(tOffline) {
+		t.Errorf("expected offline last_seen %v, got %v", tOffline, list.Agents[2].LastSeen)
 	}
 }
 
@@ -337,11 +383,153 @@ func TestPatchAgentAliasOfflineStatusAndValidation(t *testing.T) {
 		t.Fatalf("unexpected preflight: status=%d allow=%q", res.Code, res.Header().Get("Access-Control-Allow-Methods"))
 	}
 
-	// 6. Database disabled returns 503.
+	// 6. Live agent missing from DB recovers via UpsertAgent.
+	reg.Add(&session.AgentSession{ID: "agent-recovered", Hostname: "fresh-host", AgentAlias: "fresh"})
+	recovered := patchAgent("agent-recovered", `{"alias":"pinned"}`)
+	if recovered.Alias != "pinned" || recovered.Hostname != "fresh-host" || recovered.Status != pbt.AgentStatus_AGENT_STATUS_CONNECTED {
+		t.Fatalf("unexpected recovered agent: %+v", recovered)
+	}
+
+	// 7. Database disabled returns 503.
 	server.store = nil
 	res = httptest.NewRecorder()
 	server.ServeHTTP(res, httptest.NewRequest(http.MethodPatch, "/api/agents/agent-1", strings.NewReader(`{"alias":"foo"}`)))
 	if res.Code != http.StatusServiceUnavailable {
 		t.Errorf("db disabled: got %d, want 503", res.Code)
+	}
+}
+
+func TestAgentMetricsPerSeriesLimitQueryParam(t *testing.T) {
+	const agentID = "11111111-1111-1111-1111-111111111111"
+	store := &testMetricStore{}
+	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
+	server.store = store
+
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/metrics?per_series_limit=60", nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", res.Code, res.Body.String())
+	}
+	if store.query.PerSeriesLimit != 60 || store.query.Limit != 0 || !store.query.Newest {
+		t.Errorf("unexpected query opts: %+v", store.query)
+	}
+	if got := strings.TrimSpace(res.Body.String()); got != `{"points":[]}` {
+		t.Errorf("expected empty array JSON, got %q", got)
+	}
+
+	// Only `to` specified in the past must default `from` to `to - 1h`.
+	toOnly := httptest.NewRecorder()
+	server.ServeHTTP(toOnly, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/metrics?to=2025-01-01T12:00:00Z", nil))
+	if toOnly.Code != http.StatusOK {
+		t.Fatalf("to-only: status %d: %s", toOnly.Code, toOnly.Body.String())
+	}
+	wantTo := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	if !store.query.To.Equal(wantTo) || !store.query.From.Equal(wantTo.Add(-time.Hour)) {
+		t.Errorf("unexpected to-only range: from=%v to=%v", store.query.From, store.query.To)
+	}
+
+	for _, bad := range []string{
+		"/api/agents/not-a-uuid/metrics",
+		"/api/agents/" + agentID + "/metrics?from=2025-01-01T13:00:00Z&to=2025-01-01T12:00:00Z",
+		"/api/agents/" + agentID + "/metrics?per_series_limit=60&newest=false",
+		"/api/agents/" + agentID + "/metrics?per_series_limit=0",
+		"/api/agents/" + agentID + "/metrics?per_series_limit=-5",
+		"/api/agents/" + agentID + "/metrics?per_series_limit=abc",
+		"/api/agents/" + agentID + "/metrics?per_series_limit=501",
+	} {
+		badRes := httptest.NewRecorder()
+		server.ServeHTTP(badRes, httptest.NewRequest(http.MethodGet, bad, nil))
+		if badRes.Code != http.StatusBadRequest {
+			t.Errorf("%s: expected 400, got %d", bad, badRes.Code)
+		}
+	}
+}
+
+func TestHandleStreamDataStatusCodes(t *testing.T) {
+	const offlineID = "11111111-1111-1111-1111-111111111111"
+	const unknownID = "22222222-2222-2222-2222-222222222222"
+
+	reg := &registry.AgentRegistry{}
+	router := commandrouter.New(reg)
+	store := &testMetricStore{
+		agents: map[string]dbstore.AgentRecord{
+			offlineID: {ID: offlineID, Hostname: "offline-host"},
+		},
+	}
+
+	server := NewHTTPServer(reg, router, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
+	server.store = store
+
+	// Known offline agent -> 503.
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/agents/"+offlineID+"/stream", nil))
+	if res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("offline agent: got %d, want 503", res.Code)
+	}
+
+	// Unknown agent -> 404.
+	res = httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/agents/"+unknownID+"/stream", nil))
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("unknown agent: got %d, want 404", res.Code)
+	}
+
+	// Store disabled -> 404 when not in registry.
+	server.store = nil
+	res = httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/agents/"+offlineID+"/stream", nil))
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("store disabled: got %d, want 404", res.Code)
+	}
+}
+
+func TestHandleAgentSeries(t *testing.T) {
+	const agentID = "11111111-1111-1111-1111-111111111111"
+	gpu := "gpu:0000:01:00.0"
+	store := &testMetricStore{}
+	server := NewHTTPServer(nil, nil, hub.New(eventbus.New(), nil), nil, analysis.New(false, "", time.Second, 100), nil)
+	server.store = store
+
+	// Empty series serializes as [] instead of null.
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/series", nil))
+	if res.Code != http.StatusOK || strings.TrimSpace(res.Body.String()) != `{"series":[]}` {
+		t.Fatalf("empty series: status=%d body=%q", res.Code, res.Body.String())
+	}
+
+	// Non-empty series omits device_id for system metrics and includes it for devices.
+	store.series = []dbstore.SeriesKey{
+		{MetricType: 103},
+		{MetricType: 201, DeviceID: &gpu},
+	}
+	res = httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/series?from=2025-01-01T11:00:00Z&to=2025-01-01T12:00:00Z", nil))
+	if res.Code != http.StatusOK || strings.TrimSpace(res.Body.String()) != `{"series":[{"metric_type":103},{"metric_type":201,"device_id":"gpu:0000:01:00.0"}]}` {
+		t.Fatalf("series payload: status=%d body=%q", res.Code, res.Body.String())
+	}
+	wantFrom := time.Date(2025, 1, 1, 11, 0, 0, 0, time.UTC)
+	wantTo := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	if store.query.AgentID != agentID || !store.query.From.Equal(wantFrom) || !store.query.To.Equal(wantTo) {
+		t.Fatalf("series query forwarded %+v", store.query)
+	}
+
+	// Invalid UUID and inverted range return 400.
+	for _, bad := range []string{
+		"/api/agents/not-a-uuid/series",
+		"/api/agents/" + agentID + "/series?from=2025-01-01T13:00:00Z&to=2025-01-01T12:00:00Z",
+	} {
+		badRes := httptest.NewRecorder()
+		server.ServeHTTP(badRes, httptest.NewRequest(http.MethodGet, bad, nil))
+		if badRes.Code != http.StatusBadRequest {
+			t.Errorf("%s: got %d, want 400", bad, badRes.Code)
+		}
+	}
+
+	// Store disabled returns 503.
+	server.store = nil
+	res = httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/series", nil))
+	if res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("store disabled: got %d, want 503", res.Code)
 	}
 }

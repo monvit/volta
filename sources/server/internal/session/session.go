@@ -57,6 +57,8 @@ func (s *AgentSession) Run() error {
 	return nil
 }
 
+var ErrDisconnected = errors.New("agent disconnected")
+
 // NOTE: MUST be called while s.send is running, otherwise it will block indefinitely
 func (s *AgentSession) Send(msg *pbt.ControlMessage) error {
 	// TODO: aliases for control messages, so that not every message could be sent?
@@ -64,7 +66,7 @@ func (s *AgentSession) Send(msg *pbt.ControlMessage) error {
 	case s.sendCh <- msg:
 		return nil
 	case <-s.ctx.Done():
-		return fmt.Errorf("agent %s disconnected", s.ID)
+		return fmt.Errorf("agent %s: %w", s.ID, ErrDisconnected)
 	}
 }
 
