@@ -7,8 +7,9 @@ cd "$REPO_ROOT"
 
 STAGED_CPP=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^sources/agent/.*\.(cc|h)$' || true)
 STAGED_GO_SERVER=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^sources/server/.*\.go$' || true)
+STAGED_DASHBOARD=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^sources/dashboard/' || true)
 
-if [ -z "$STAGED_CPP" ] && [ -z "$STAGED_GO_SERVER" ]; then
+if [ -z "$STAGED_CPP" ] && [ -z "$STAGED_GO_SERVER" ] && [ -z "$STAGED_DASHBOARD" ]; then
     exit 0
 fi
 
@@ -32,4 +33,8 @@ if [ -n "$STAGED_GO_SERVER" ]; then
         echo "Run 'gofmt -w <file>' to fix."
         exit 1
     fi
+fi
+
+if [ -n "$STAGED_DASHBOARD" ]; then
+    (cd sources/dashboard && PATH="$REPO_ROOT/sources/dashboard/node_modules/.bin:$PATH" vp check)
 fi
