@@ -8,7 +8,7 @@ pkgs.buildGoModule {
 
   src = ../..;
   modRoot = "sources/server";
-  vendorHash = "sha256-wK1ko61axZdItPMFjVuvCWqXA6Fjg2gnqpD+6eORGZQ=";
+  vendorHash = "sha256-9haFrswBZlfCj4xzuWGF6pR+5hGpNSkWQle6nA3Go8s=";
 
   env = {
     CGO_ENABLED = "0";
