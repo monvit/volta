@@ -90,6 +90,7 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 	logger.Debug("(Connect) Agent %v connected (hostname=%q alias=%q)", info.id, info.hostname, info.agentAlias)
 
 	sess := session.New(info.id, stream)
+	defer sess.Close()
 	sess.Hostname = info.hostname
 	sess.AgentAlias = info.agentAlias
 	if !s.registry.TryReserve(sess) {
@@ -154,6 +155,15 @@ func (s *GRPCServer) Connect(stream pb.VoltaCollector_ConnectServer) error {
 			hbCancel()
 			<-hbDone
 		}()
+	}
+
+	// StreamMetrics requires an active session. Send the command after the
+	// handshake and activation, before Run starts the control stream writer.
+	if err := stream.Send(controlmessage.New(pbt.MessageType_MESSAGE_STREAM_DATA)); err != nil {
+		// An external command may already be waiting for the session writer.
+		sess.Close()
+		logger.Error("(Connect) Failed to start metrics streaming for agent %v: %v", info.id, err)
+		return err
 	}
 
 	err = sess.Run()

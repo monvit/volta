@@ -225,18 +225,3 @@ export async function fetchAgentMetrics(
   const json = (await res.json()) as { points?: AgentMetricPoint[] | null };
   return json.points ?? [];
 }
-
-/** Ask an agent to begin streaming.
- * Subscribe to /ws first so no opening batches are missed.
- **/
-export async function startStream(baseUrl: string, agentId: string) {
-  const url = apiUrl(baseUrl, `/api/agents/${encodeURIComponent(agentId)}/stream`);
-
-  const res = await fetch(url, {
-    method: "POST",
-  });
-
-  if (!res.ok) {
-    throw new Error(`Failed to start stream (${res.status})`);
-  }
-}

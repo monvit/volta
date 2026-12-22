@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { fromBinary } from "@bufbuild/protobuf";
 import { MetricBatchSchema } from "@/proto/gen/types/metric_pb";
-import { fetchAgents, startStream, wsUrl } from "@/api/client";
+import { fetchAgents, wsUrl } from "@/api/client";
 import { isAgentOnline } from "@/lib/agents";
 import { useBaseUrl, useIsConnected } from "@/stores/connection-store";
 import { agentActions, useSelectedAgent } from "@/stores/agent-store";
@@ -11,9 +11,9 @@ const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 30000;
 
 /**
- * Subscribes to the selected online agent's live `MetricBatch` stream: open /ws
- * first, then POST /stream so opening batches aren't missed. Offline agents do
- * not open a live socket (their views read from historical storage instead).
+ * Subscribes to the selected online agent's live `MetricBatch` stream over /ws.
+ * Agents stream independently of the dashboard. Offline agents do not open a
+ * live socket (their views read from historical storage instead).
  */
 export function useMetricStream() {
   const baseUrl = useBaseUrl();
@@ -55,7 +55,6 @@ export function useMetricStream() {
         if (disposed) return;
         attempt = 0;
         metricsActions.setStreamStatus("open");
-        void startStream(baseUrl, agentId!).catch(() => undefined);
         // Refresh the agent list on (re)connect instead of polling continuously.
         void fetchAgents(baseUrl)
           .then(agentActions.setAgents)

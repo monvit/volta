@@ -23,7 +23,7 @@ The dashboard builds to **standalone static files**. Host the `dist/` output any
 ## How it talks to the server (live-only)
 
 1. `GET /api/agents` — probe + list connected agents.
-2. Open `WS /ws?agent_id={id}`, then `POST /api/agents/{id}/stream` to start streaming.
+2. Open `WS /ws?agent_id={id}` to subscribe to live metrics. Agents start streaming after connecting to the server, even with no dashboard open.
 3. The socket pushes binary protobuf `MetricBatch` frames, decoded with `@bufbuild/protobuf`.
 4. The analysis panel on the detail page calls `POST /api/agents/{id}/analyze` with a time window and a pair of series. The server reads stored metrics and returns the Analysis sidecar's JSON result; the dashboard never calls the sidecar directly. The endpoint returns `503` when the database or analysis sidecar is disabled.
 

@@ -215,11 +215,15 @@ void Client::StreamData() {
     return;
   }
   if (stream_data_reactor_ != nullptr) {
-    logger_->Log(LogLevel::ERROR_LEVEL,
-                 "StreamData RPC already active, refusing to start another");
-    connect_reactor_->EnqueueWrite(connect_reactor_->CreateMessage(
-        ::volta::MessageType::MESSAGE_ERROR, "StreamData RPC already active"));
-    return;
+    if (!stream_data_reactor_->IsDone()) {
+      logger_->Log(LogLevel::DEBUG_LEVEL,
+                   "Ignoring duplicate StreamData command for active stream");
+      connect_reactor_->EnqueueWrite(
+          connect_reactor_->CreateMessage(::volta::MessageType::MESSAGE_OK));
+      return;
+    }
+    // A previously failed or completed stream can be started again.
+    stream_data_reactor_.reset();
   }
 
   stream_data_reactor_ = std::make_unique<StreamMetricsReactor>(
