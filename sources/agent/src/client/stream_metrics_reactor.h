@@ -32,6 +32,7 @@ class StreamMetricsReactor final
 
   void Cancel();
   void Stop();
+  bool IsDone();
 
   // ClientBidiReactor
   void OnReadDone(bool ok) override;

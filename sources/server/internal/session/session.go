@@ -37,6 +37,11 @@ func New(id string, stream pb.VoltaCollector_ConnectServer) *AgentSession {
 	}
 }
 
+// Close unblocks any pending sends when the session cannot be started or ends.
+func (s *AgentSession) Close() {
+	s.cancel()
+}
+
 func (s *AgentSession) Run() error {
 	defer s.cancel()
 	logger.Debug("Session[%v] started", s.ID)
@@ -45,9 +50,6 @@ func (s *AgentSession) Run() error {
 
 	eg.Go(s.recv)
 	eg.Go(s.send)
-
-	// msg := controlmessage.New(pbt.MessageType_MESSAGE_STREAM_DATA)
-	// s.Send(msg)
 
 	if err := eg.Wait(); err != nil {
 		log.Error("Session[%v]: %v", s.ID, err)

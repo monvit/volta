@@ -214,7 +214,7 @@ curl -s "http://localhost:8080/api/agents/11111111-1111-1111-1111-111111111111/m
 
 ### gRPC (`sources/proto/volta.proto`)
 
-- `Connect` — bidirectional control-message stream kept open for the lifetime of the connection. Used for the initial handshake (agent ID assignment), ping/pong, and server-initiated commands (e.g. "start streaming").
+- `Connect` — bidirectional control-message stream kept open for the lifetime of the connection. Once the handshake succeeds and the agent session is active, the server sends `MESSAGE_STREAM_DATA`, even if no dashboard is connected.
 - `StreamMetrics` — agent → server stream of metric batches, acknowledged per batch.
 
 ### REST (`/api`)
@@ -225,7 +225,7 @@ curl -s "http://localhost:8080/api/agents/11111111-1111-1111-1111-111111111111/m
 | `GET /api/agents/{id}/metrics` | Query stored metrics for a time range. |
 | `POST /api/agents/{id}/analyze` | Analyse stored metrics via the Analysis sidecar. |
 | `POST /api/agents/{id}/report` | Same request as analyse; response is a PDF (`report.pdf`). |
-| `POST /api/agents/{id}/stream` | Instruct an agent to start streaming metrics. |
+| `POST /api/agents/{id}/stream` | Legacy start-stream command; no longer required by the dashboard. |
 | `POST /api/agents/{id}/send` | Instruct an agent to send a one-off metric batch. *(not yet implemented)* |
 
 `POST /api/agents/{id}/analyze` and `POST /api/agents/{id}/report` accept an optional JSON body:

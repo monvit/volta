@@ -57,6 +57,11 @@ void StreamMetricsReactor::Stop() {
   cv_.wait(l, [this] { return done_; });
 }
 
+bool StreamMetricsReactor::IsDone() {
+  std::lock_guard l(mu_);
+  return done_;
+}
+
 void StreamMetricsReactor::PollLoop() {
   struct HoldGuard {
     StreamMetricsReactor* self;
