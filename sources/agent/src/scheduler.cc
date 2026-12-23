@@ -1,18 +1,17 @@
 #include "scheduler.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <sstream>
-#include <thread>
 #include <utility>
 #include <variant>
 
 #include "config/config_loader.h"
 #include "control/control_command.h"
 #include "control/control_socket_path.h"
-
-volatile sig_atomic_t g_running = 1;
 
 namespace volta {
 namespace agent {
@@ -35,7 +34,15 @@ Scheduler::Scheduler(const config::Config& config,
               .string(),
           logger_->WithName("ControlSocket")) {}
 
-void Scheduler::Run() {
+void Scheduler::RequestStop() { stop_source_.request_stop(); }
+
+void Scheduler::Run(std::stop_token external_stop) {
+  std::stop_callback forward_stop(external_stop, [this] { RequestStop(); });
+  auto stop_token = stop_source_.get_token();
+  if (stop_token.stop_requested()) {
+    return;
+  }
+
   logger_->Log(LogLevel::INFO_LEVEL,
                "Starting collection loop (Interval: {} ms)",
                config_.collection_interval.count());
@@ -56,8 +63,11 @@ void Scheduler::Run() {
     }
     if (const auto* status = std::get_if<control::Status>(&*command)) {
       std::ostringstream message;
-      message << "Agent: running\n"
-              << "Buffered samples: " << buffer_->BufferedSampleCount() << "\n";
+      message << "Agent: running\n";
+      if (config_.alias && !config_.alias->empty()) {
+        message << "Alias: " << *config_.alias << "\n";
+      }
+      message << "Buffered samples: " << buffer_->BufferedSampleCount() << "\n";
       if (server_connected_.load()) {
         message << "Server: connected (" << config_.server_address << ':'
                 << config_.server_port << ")\n";
@@ -79,10 +89,12 @@ void Scheduler::Run() {
     return {false, "Unhandled command"};
   });
 
+  std::mutex wait_mu;
+  std::condition_variable_any wait_cv;
   std::vector<Metric> metrics;
   metrics.reserve(config_.requestedMetrics.size());
 
-  while (g_running) {
+  while (!stop_token.stop_requested()) {
     for (const auto& collector : collectors_) {
       metrics.clear();
       collector->Collect(metrics);
@@ -92,7 +104,9 @@ void Scheduler::Run() {
 
     if (print_dashboard.load()) PrintDashboard();
 
-    std::this_thread::sleep_for(config_.collection_interval);
+    std::unique_lock lock(wait_mu);
+    wait_cv.wait_for(lock, stop_token, config_.collection_interval,
+                     [] { return false; });
   }
   // Stop accepting control commands before closing the dump so a late
   // dump_start cannot open a file after shutdown cleanup.
@@ -104,19 +118,27 @@ void Scheduler::Run() {
 
 std::string Scheduler::DescribeKey(const BufferKey& key) {
   std::ostringstream out;
-  if (key.pci_domain || key.pci_bus || key.pci_device || key.pci_function) {
-    out << "gpu=" << key.pci_domain << ':' << static_cast<int>(key.pci_bus)
-        << ':' << static_cast<int>(key.pci_device) << '.'
-        << static_cast<int>(key.pci_function);
-  } else if (key.socket_index || key.core_index) {
-    out << "cpu=" << static_cast<int>(key.socket_index) << "/"
-        << key.core_index;
-  } else if (key.ifindex) {
-    out << "net_ifindex=" << key.ifindex;
-  } else if (key.disk_major || key.disk_minor) {
-    out << "disk=" << key.disk_major << ':' << key.disk_minor;
-  } else {
-    out << "system";
+  switch (key.metric_type) {
+    case 100 ... 199:
+      if (key.metric_type == METRIC_TYPE_CPU_UTILIZATION)
+        out << "system";
+      else
+        out << "cpu=" << static_cast<int>(key.socket_index) << "/"
+            << key.core_index;
+      break;
+    case 200 ... 299:
+      out << "gpu=" << key.pci_domain << ':' << static_cast<int>(key.pci_bus)
+          << ':' << static_cast<int>(key.pci_device) << '.'
+          << static_cast<int>(key.pci_function);
+      break;
+    case 400 ... 499:
+      out << "disk=" << key.disk_major << ':' << key.disk_minor;
+      break;
+    case 500 ... 599:
+      out << "net_ifindex=" << key.ifindex;
+      break;
+    default:
+      out << "system";
   }
   return out.str();
 }

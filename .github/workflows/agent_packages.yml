@@ -1,4 +1,4 @@
-name: Agent Debian Packages
+name: Agent Packages and Portable Bundle
 
 on:
   push:
@@ -10,6 +10,7 @@ on:
       - 'nix/packages/build-agent-ubuntu/**'
       - 'scripts/build-agent-deb.sh'
       - 'scripts/build-agent-ubuntu.sh'
+      - 'scripts/build-agent-portable.sh'
       - 'sources/agent/**'
       - 'sources/proto/**'
       - '.github/ci/systemd-smoke.Dockerfile'
@@ -23,6 +24,7 @@ on:
       - 'nix/packages/build-agent-ubuntu/**'
       - 'scripts/build-agent-deb.sh'
       - 'scripts/build-agent-ubuntu.sh'
+      - 'scripts/build-agent-portable.sh'
       - 'sources/agent/**'
       - 'sources/proto/**'
       - '.github/ci/systemd-smoke.Dockerfile'
@@ -131,16 +133,34 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  build-portable:
+    name: Build portable Linux bundle on Debian 13
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build portable bundle
+        run: bash scripts/build-agent-portable.sh
+
+      - name: Upload portable bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-portable-linux-amd64
+          path: sources/agent/build-portable/volta-agent-portable-amd64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
   publish:
-    name: Publish packages to GitHub Releases
+    name: Publish packages and portable bundle to GitHub Releases
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: build-and-smoke-test
+    needs: [build-and-smoke-test, build-portable]
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
-      - name: Download tested packages
+      - name: Download built artifacts
         uses: actions/download-artifact@v8
         with:
           path: packages
@@ -151,9 +171,11 @@ jobs:
           tag_name: agent-build-${{ github.sha }}
           target_commitish: ${{ github.sha }}
           name: Agent packages ${{ github.sha }}
-          body: Debian and Ubuntu agent packages built and smoke-tested from this commit.
+          body: Debian and Ubuntu agent packages built and smoke-tested, plus the portable Linux x86_64 bundle built from this commit.
           draft: false
           prerelease: false
           make_latest: false
-          files: packages/**/*.deb
+          files: |
+            packages/**/*.deb
+            packages/**/*.tar.gz
           fail_on_unmatched_files: true

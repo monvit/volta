@@ -14,7 +14,13 @@ message ControlMessage {
     // TODO: error levels
     string          payload           = 3;
     SendDataRequest send_data_request = 4;
+    AgentHello      agent_hello       = 5;
   };
+}
+
+message AgentHello {
+  string hostname = 1;
+  string alias    = 2;
 }
 
 enum MessageType {

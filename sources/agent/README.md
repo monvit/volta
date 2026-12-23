@@ -54,11 +54,13 @@ To configure without tests: `cmake --preset default -DBUILD_TESTING=OFF`.
 ### 5. Run Agent Locally
 
 ```bash
-./build/voltad --config agent.conf --log-level debug
+./build/voltad --config agent.conf --log-level debug --uuid-path ./agent.uuid
 ```
 
 `--log-level` accepts `trace`, `debug`, `info`, `warning` (or `warn`), and
 `error`; when provided, it overrides `log_level` from the config file.
+`--uuid-path` sets the file path where the agent loads and persists its UUID;
+when provided, it overrides `uuid_path` from the config file.
 
 A local daemon uses your `$XDG_RUNTIME_DIR` for its control socket. Since
 Linux 5.10, only root can read the RAPL `energy_uj` counters, so a daemon run
@@ -95,6 +97,10 @@ You can use `agent.example.conf` as a starting point.
   greater than the collection interval.
 - `log_level` — minimum log level: `trace` (or `noisy`), `debug`, `info`,
   `warning` (or `warn`), or `error`. Defaults to `info`.
+- `uuid_path` — file path where the agent persists its assigned UUID.
+  Defaults to `"agent.uuid"` (relative to the working directory, which is
+  `/var/lib/volta` under the systemd service). Missing parent directories are
+  created automatically when saving.
 
 ### Example
 
@@ -105,6 +111,7 @@ server_address = "localhost"
 server_port = 5000
 time_window = 2.0
 log_level = "info"
+uuid_path = "/var/lib/volta/agent.uuid"
 
 metrics = [
   "METRIC_TYPE_CPU_POWER_PACKAGE",
@@ -113,6 +120,34 @@ metrics = [
 ```
 
 Unknown top-level keys are ignored with a warning.
+
+## Portable Linux Bundle
+
+To build a relocatable archive that does not need package installation, the
+pipeline builds on supported Debian 13 (Trixie) and bundles the agent's complete
+shared-library closure:
+
+```bash
+bash scripts/build-agent-portable.sh
+```
+
+The output is `sources/agent/build-portable/volta-agent-portable-amd64.tar.gz`.
+Extract it anywhere and run directly from the extracted directory:
+
+```bash
+tar -xzf volta-agent-portable-amd64.tar.gz
+cd volta-agent-portable-amd64
+./volta config init agent.conf  # optional: create a writable config
+# Edit agent.conf to set server_address/server_port.
+./voltad --config agent.conf
+```
+
+The bundle is distro-independent for x86_64 Linux: it includes its own dynamic
+loader and shared-library dependencies, so it does not install files or require
+apt on the host. It runs against the host kernel and host `/proc` and `/sys`,
+so hardware access permissions still apply. NVIDIA GPU metrics require a
+compatible host NVIDIA driver/NVML library. See the bundled `README.txt` for
+the same instructions.
 
 ## Install and Run as a systemd Service
 
@@ -144,7 +179,8 @@ VOLTA_BUILD_IMAGE=ubuntu:24.04 VOLTA_OUTPUT_SUFFIX=-ubuntu-24.04 \
 
 The [package workflow](../../.github/workflows/agent_packages.yml) builds the
 Debian 13 and Ubuntu 26.04 packages, installs each one in a systemd container,
-and publishes both as GitHub Release assets on pushes to `main`. See the
+builds and uploads the portable Linux bundle, and publishes all three artifacts
+as GitHub Release assets on pushes to `main`. See the
 [Debian builder](../../nix/packages/build-agent-deb/README.md) and
 [Ubuntu builder](../../nix/packages/build-agent-ubuntu/README.md) for the same
 commands from the point of view of each package.
@@ -211,7 +247,9 @@ The service does not run as root. It holds one capability,
 read `energy_uj` under `/sys/class/powercap`. The capability lets the agent
 read any file, but grants no write access. The agent can write only to
 `/run/volta` and `/var/lib/volta`, and of the device nodes NVML can open
-only `/dev/nvidia*`.
+only `/dev/nvidia*`. If you configure `uuid_path` outside `/var/lib/volta`,
+grant the service write access to its parent directory via
+`systemctl edit volta-agent` (for example, `ReadWritePaths=/path/to/dir`).
 
 ### Service smoke test
 

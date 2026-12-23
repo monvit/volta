@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowsLeftRightIcon, ChartLineIcon, DatabaseIcon, UsersIcon } from "@phosphor-icons/react";
 import {
   fetchAgentMetrics,
+  fetchAgentSeries,
   fetchAnalysisReport,
   MetricsUnavailableError,
   runAnalysis,
 } from "@/api/client";
 import { AnalysisResultsPanel, type AnalysisRun } from "@/components/charts/analysis-results-panel";
 import { ComparisonChart } from "@/components/charts/comparison-chart";
+import { StatusDot } from "@/components/status-dot";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,14 +23,28 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { AgentSelect } from "@/features/agents/agent-select";
 import { MultiMetricAnalysis } from "@/features/analysis/multi-metric-analysis";
-import { buildEnergyBaselines, downloadAnalysisReport } from "@/lib/analysis";
+import {
+  agentHasFriendlyName,
+  agentLastSeenMs,
+  agentTooltip,
+  disambiguatedAgentLabels,
+  historyAnchorMs,
+  isAgentOffline,
+  isAgentOnline,
+  multiAgentHistoryAnchorMs,
+} from "@/lib/agents";
+import {
+  buildEnergyBaselines,
+  downloadAnalysisReport,
+  formatAnalysisDeviceId,
+} from "@/lib/analysis";
 import {
   alignOnX,
   COMMON_COMPARE_METRICS,
   COMPARISON_COLORS,
   fromDatetimeLocalValue,
-  parseMetricPoints,
   toDatetimeLocalValue,
   toRelativeElapsed,
   toRFC3339,
@@ -39,17 +55,21 @@ import {
   buildComparePayload,
   comparisonPayload,
   finiteRange,
+  groupMetricPointsByDevice,
   multiWindowFromPreset,
   presetTimeShift,
   presetTodayVsYesterday,
   WINDOW_MS,
   windowRangeMs,
 } from "@/lib/compare-runs";
+import { formatGpuTitle, indexGpuGroups } from "@/lib/gpu-groups";
+import { liveSeriesFromDbKeys } from "@/lib/historical-series";
 import { formatMetricValue, getMetricMeta, isPowerMetric } from "@/lib/metrics";
+import { cn } from "@/lib/utils";
 import { MetricType } from "@/proto/gen/types/metric_pb";
 import { useAgents, useSelectedAgentId } from "@/stores/agent-store";
 import { useBaseUrl } from "@/stores/connection-store";
-import { useSeries } from "@/stores/metrics-store";
+import { useSeries, type LiveSeries } from "@/stores/metrics-store";
 import { useCompareInitialSeriesKey, useCompareMode, useUiActions } from "@/stores/ui-store";
 
 type MultiWindowPreset = "15m" | "1h" | "6h" | "custom";
@@ -62,6 +82,7 @@ interface OverlayWindow {
   to: number;
   label: string;
   color: string;
+  deviceId?: string;
 }
 
 function DateRangeFields({
@@ -110,20 +131,41 @@ export function ComparePage() {
 
   const [metricType, setMetricType] = useState<MetricType>(MetricType.CPU_POWER_PACKAGE);
   const [agentId, setAgentId] = useState<string>(selectedAgentId ?? "");
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
   const [multiAgents, setMultiAgents] = useState<string[]>(() =>
     agents.slice(0, 2).map((a) => a.id),
   );
   const [multiPreset, setMultiPreset] = useState<MultiWindowPreset>("1h");
-  const [customFrom, setCustomFrom] = useState(() =>
-    toDatetimeLocalValue(Date.now() - 60 * 60_000),
-  );
-  const [customTo, setCustomTo] = useState(() => toDatetimeLocalValue(Date.now()));
 
-  const preset15 = useMemo(() => presetTimeShift(WINDOW_MS["15m"], Date.now()), []);
-  const [winAFrom, setWinAFrom] = useState(() => toDatetimeLocalValue(preset15.a.from));
-  const [winATo, setWinATo] = useState(() => toDatetimeLocalValue(preset15.a.to));
-  const [winBFrom, setWinBFrom] = useState(() => toDatetimeLocalValue(preset15.b.from));
-  const [winBTo, setWinBTo] = useState(() => toDatetimeLocalValue(preset15.b.to));
+  const [initialWindows] = useState(() => {
+    const initialMultiIds = agents.slice(0, 2).map((a) => a.id);
+    const multiRange = windowRangeMs(
+      WINDOW_MS["1h"],
+      multiAgentHistoryAnchorMs(agents, initialMultiIds),
+    );
+    const initialAgent = agents.find((a) => a.id === (selectedAgentId ?? "")) ?? null;
+    const shiftRange = presetTimeShift(
+      WINDOW_MS["15m"],
+      historyAnchorMs(isAgentOffline(initialAgent), agentLastSeenMs(initialAgent)),
+    );
+    return { multiRange, shiftRange };
+  });
+
+  const [customFrom, setCustomFrom] = useState(() =>
+    toDatetimeLocalValue(initialWindows.multiRange.from),
+  );
+  const [customTo, setCustomTo] = useState(() =>
+    toDatetimeLocalValue(initialWindows.multiRange.to),
+  );
+
+  const [winAFrom, setWinAFrom] = useState(() =>
+    toDatetimeLocalValue(initialWindows.shiftRange.a.from),
+  );
+  const [winATo, setWinATo] = useState(() => toDatetimeLocalValue(initialWindows.shiftRange.a.to));
+  const [winBFrom, setWinBFrom] = useState(() =>
+    toDatetimeLocalValue(initialWindows.shiftRange.b.from),
+  );
+  const [winBTo, setWinBTo] = useState(() => toDatetimeLocalValue(initialWindows.shiftRange.b.to));
 
   const [loading, setLoading] = useState(false);
   const [reportLoading, setReportLoading] = useState(false);
@@ -144,6 +186,7 @@ export function ComparePage() {
   >([]);
   const [loadedMetric, setLoadedMetric] = useState<MetricType | null>(null);
   const [timeAxis, setTimeAxis] = useState(false);
+  const [offlineSeries, setOfflineSeries] = useState<LiveSeries[]>([]);
 
   const isPower = isPowerMetric(metricType);
   const showKInput = mode === "time-shift" && isPower;
@@ -152,9 +195,109 @@ export function ComparePage() {
   const sigmaValid = Number.isFinite(sigma) && sigma > 0;
   const optionsValid = sigmaValid && kValid;
 
+  const selectedTimeShiftAgent = useMemo(
+    () => agents.find((a) => a.id === agentId) ?? null,
+    [agents, agentId],
+  );
+  const timeShiftOffline = mode === "time-shift" && isAgentOffline(selectedTimeShiftAgent);
+
   useEffect(() => {
-    if (selectedAgentId && !agentId) setAgentId(selectedAgentId);
-  }, [selectedAgentId, agentId]);
+    if (!timeShiftOffline || !agentId) {
+      setOfflineSeries([]);
+      return;
+    }
+
+    const aFrom = fromDatetimeLocalValue(winAFrom);
+    const aTo = fromDatetimeLocalValue(winATo);
+    const bFrom = fromDatetimeLocalValue(winBFrom);
+    const bTo = fromDatetimeLocalValue(winBTo);
+    const from = Math.min(aFrom, bFrom);
+    const to = Math.max(aTo, bTo);
+    if (![aFrom, aTo, bFrom, bTo, from, to].every(Number.isFinite) || from >= to) {
+      setOfflineSeries([]);
+      return;
+    }
+
+    const controller = new AbortController();
+    void fetchAgentSeries(baseUrl, agentId, {
+      from: toRFC3339(from),
+      to: toRFC3339(to),
+      signal: controller.signal,
+    })
+      .then((series) => {
+        setOfflineSeries(liveSeriesFromDbKeys(series));
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setOfflineSeries([]);
+      });
+
+    return () => controller.abort();
+  }, [agentId, baseUrl, timeShiftOffline, winAFrom, winATo, winBFrom, winBTo]);
+
+  const seriesForDevices = useMemo(
+    () => (timeShiftOffline ? offlineSeries : Object.values(liveSeries)),
+    [liveSeries, offlineSeries, timeShiftOffline],
+  );
+  const gpuByDeviceId = useMemo(() => indexGpuGroups(seriesForDevices), [seriesForDevices]);
+
+  const formatDeviceTag = useCallback(
+    (deviceId: string, fallback?: string) => {
+      const gpu = gpuByDeviceId.get(deviceId);
+      return (
+        (gpu && formatGpuTitle(gpu)) ?? formatAnalysisDeviceId(deviceId) ?? fallback ?? deviceId
+      );
+    },
+    [gpuByDeviceId],
+  );
+
+  const deviceOptions = useMemo(() => {
+    if (!timeShiftOffline && agentId !== selectedAgentId) return [];
+    const devices = new Map<string, string>();
+    for (const s of seriesForDevices) {
+      if (s.type !== metricType || devices.has(s.deviceId)) continue;
+      devices.set(s.deviceId, formatDeviceTag(s.deviceId, s.deviceLabel));
+    }
+    return [...devices.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([value, label]) => ({ value, label }));
+  }, [agentId, formatDeviceTag, metricType, selectedAgentId, seriesForDevices, timeShiftOffline]);
+
+  const showDeviceSelect = mode === "time-shift" && deviceOptions.length > 1;
+  const activeDeviceId = deviceOptions.some((d) => d.value === selectedDeviceId)
+    ? selectedDeviceId
+    : (deviceOptions[0]?.value ?? "");
+  const deviceFilter = deviceOptions.length > 1 && activeDeviceId ? activeDeviceId : undefined;
+  const agentLabels = useMemo(() => disambiguatedAgentLabels(agents), [agents]);
+
+  const timeShiftAnchorNow = useCallback(
+    (target = selectedTimeShiftAgent) =>
+      historyAnchorMs(isAgentOffline(target), agentLastSeenMs(target)),
+    [selectedTimeShiftAgent],
+  );
+
+  const multiAgentAnchorNow = useCallback(
+    () => multiAgentHistoryAnchorMs(agents, multiAgents),
+    [agents, multiAgents],
+  );
+
+  const applyTimeShiftRange = useCallback(
+    (range: { a: { from: number; to: number }; b: { from: number; to: number } }) => {
+      setWinAFrom(toDatetimeLocalValue(range.a.from));
+      setWinATo(toDatetimeLocalValue(range.a.to));
+      setWinBFrom(toDatetimeLocalValue(range.b.from));
+      setWinBTo(toDatetimeLocalValue(range.b.to));
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!selectedAgentId || agentId) return;
+    setAgentId(selectedAgentId);
+    const nextAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
+    if (isAgentOffline(nextAgent)) {
+      applyTimeShiftRange(presetTimeShift(WINDOW_MS["15m"], timeShiftAnchorNow(nextAgent)));
+    }
+  }, [selectedAgentId, agentId, agents, applyTimeShiftRange, timeShiftAnchorNow]);
 
   useEffect(() => {
     setChartX([]);
@@ -209,16 +352,6 @@ export function ComparePage() {
     setAnalysisRuns([]);
   }, []);
 
-  const applyTimeShiftRange = (range: {
-    a: { from: number; to: number };
-    b: { from: number; to: number };
-  }) => {
-    setWinAFrom(toDatetimeLocalValue(range.a.from));
-    setWinATo(toDatetimeLocalValue(range.a.to));
-    setWinBFrom(toDatetimeLocalValue(range.b.from));
-    setWinBTo(toDatetimeLocalValue(range.b.to));
-  };
-
   const toggleMultiAgent = (id: string) => {
     setMultiAgents((prev) => {
       if (prev.includes(id)) {
@@ -261,6 +394,8 @@ export function ComparePage() {
                 sigma,
                 "baseline",
                 spec.edsK,
+                undefined,
+                firstWindow.deviceId,
               ),
             );
             results.push(first);
@@ -279,6 +414,7 @@ export function ComparePage() {
                     "comparison",
                     spec.edsK,
                     baselines,
+                    window.deviceId,
                   ),
                 ),
               );
@@ -290,7 +426,15 @@ export function ComparePage() {
                   runAnalysis(
                     baseUrl,
                     window.agentId,
-                    buildComparePayload(window.from, window.to, metricType, sigma),
+                    buildComparePayload(
+                      window.from,
+                      window.to,
+                      metricType,
+                      sigma,
+                      undefined,
+                      undefined,
+                      window.deviceId,
+                    ),
                   ),
                 ),
               )),
@@ -318,31 +462,48 @@ export function ComparePage() {
               from: toRFC3339(window.from),
               to: toRFC3339(window.to),
               metricType,
+              deviceId: window.deviceId,
               limit: METRICS_LIMIT,
             }),
           ),
         );
-        const raw = points.map(parseMetricPoints);
-        if (raw.some((series) => series.length < 2)) {
+
+        const groupedByWindow = points.map((windowPoints) =>
+          groupMetricPointsByDevice(windowPoints).filter((g) => g.points.length >= 2),
+        );
+        if (groupedByWindow.some((groups) => groups.length === 0)) {
           setError(spec.shortMessage);
           clearResults();
           await analysisPromise;
           return;
         }
 
-        const slices =
-          spec.align === "elapsed"
-            ? raw.map((series, index) => toRelativeElapsed(series, spec.windows[index].from))
-            : raw.map((series) => ({
-                xs: series.map((point) => point.tMs / 1000),
-                ys: series.map((point) => point.value),
-              }));
-        const aligned = alignOnX(slices);
+        const hasMultiDevice = groupedByWindow.some((groups) => groups.length > 1);
+        const expanded = groupedByWindow.flatMap((groups, winIndex) => {
+          const window = spec.windows[winIndex];
+          return groups.map((group) => ({
+            label: hasMultiDevice
+              ? `${window.label} · ${formatDeviceTag(group.deviceId)}`
+              : window.label,
+            color: window.color,
+            slice:
+              spec.align === "elapsed"
+                ? toRelativeElapsed(group.points, window.from)
+                : {
+                    xs: group.points.map((point) => point.tMs / 1000),
+                    ys: group.points.map((point) => point.value),
+                  },
+          }));
+        });
+
+        const aligned = alignOnX(expanded.map((entry) => entry.slice));
         setChartX(aligned.x);
         setChartSeries(
           aligned.ys.map((values, index) => ({
-            label: spec.windows[index].label,
-            color: spec.windows[index].color,
+            label: expanded[index].label,
+            color: hasMultiDevice
+              ? COMPARISON_COLORS[index % COMPARISON_COLORS.length]
+              : expanded[index].color,
             values,
           })),
         );
@@ -369,7 +530,7 @@ export function ComparePage() {
         setLoading(false);
       }
     },
-    [baseUrl, clearResults, metricType, sigma],
+    [baseUrl, clearResults, formatDeviceTag, metricType, sigma],
   );
 
   const runTimeShiftCompareAndAnalyze = useCallback(async () => {
@@ -400,6 +561,7 @@ export function ComparePage() {
           to: a.to,
           label: "Window A (Baseline)",
           color: COMPARISON_COLORS[0],
+          deviceId: deviceFilter,
         },
         {
           agentId,
@@ -407,6 +569,7 @@ export function ComparePage() {
           to: b.to,
           label: "Window B (Comparison)",
           color: COMPARISON_COLORS[1],
+          deviceId: deviceFilter,
         },
       ],
       align: "elapsed",
@@ -424,6 +587,7 @@ export function ComparePage() {
     winATo,
     winBFrom,
     winBTo,
+    deviceFilter,
     isPower,
     kValue,
     runOverlay,
@@ -442,7 +606,7 @@ export function ComparePage() {
     const range = multiWindowFromPreset(
       multiPreset,
       finiteRange(fromDatetimeLocalValue(customFrom), fromDatetimeLocalValue(customTo)),
-      Date.now(),
+      multiAgentAnchorNow(),
     );
     if (!range) {
       setError("Invalid custom time window.");
@@ -454,7 +618,7 @@ export function ComparePage() {
         agentId: id,
         from: range.from,
         to: range.to,
-        label: id,
+        label: agentLabels.get(id) ?? id,
         color: COMPARISON_COLORS[index % COMPARISON_COLORS.length],
       })),
       align: "clock",
@@ -469,6 +633,8 @@ export function ComparePage() {
     multiPreset,
     customFrom,
     customTo,
+    multiAgentAnchorNow,
+    agentLabels,
     runOverlay,
   ]);
 
@@ -500,16 +666,19 @@ export function ComparePage() {
           sigma,
           "baseline",
           edsK,
+          undefined,
+          deviceFilter,
         );
         const baselines = isPower
           ? buildEnergyBaselines(
               (await runAnalysis(baseUrl, agentId, baselinePayload)).energy_delays,
             )
           : undefined;
+        const agentLabel = agentLabels.get(agentId) ?? agentId;
         const reports = [
-          { label: "Window A (Baseline)", payload: baselinePayload },
+          { label: `${agentLabel} Window A (Baseline)`, payload: baselinePayload },
           {
-            label: "Window B (Comparison)",
+            label: `${agentLabel} Window B (Comparison)`,
             payload: comparisonPayload(
               b.from,
               b.to,
@@ -518,6 +687,7 @@ export function ComparePage() {
               "comparison",
               edsK,
               baselines,
+              deviceFilter,
             ),
           },
         ];
@@ -535,7 +705,7 @@ export function ComparePage() {
         const range = multiWindowFromPreset(
           multiPreset,
           finiteRange(fromDatetimeLocalValue(customFrom), fromDatetimeLocalValue(customTo)),
-          Date.now(),
+          multiAgentAnchorNow(),
         );
         if (!range) {
           setAnalysisError("Invalid custom time window.");
@@ -543,7 +713,7 @@ export function ComparePage() {
         }
         const reports = await Promise.all(
           multiAgents.map(async (id) => ({
-            label: id,
+            label: agentLabels.get(id) ?? id,
             blob: await fetchAnalysisReport(
               baseUrl,
               id,
@@ -570,6 +740,7 @@ export function ComparePage() {
     winATo,
     winBFrom,
     winBTo,
+    deviceFilter,
     isPower,
     kValue,
     baseUrl,
@@ -579,6 +750,8 @@ export function ComparePage() {
     multiPreset,
     customFrom,
     customTo,
+    agentLabels,
+    multiAgentAnchorNow,
   ]);
 
   const metricLabel = getMetricMeta(metricType).label;
@@ -627,7 +800,13 @@ export function ComparePage() {
       ) : (
         <>
           <Card className="gap-4 p-4">
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              className={
+                showDeviceSelect && showKInput
+                  ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
+                  : "grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
+              }
+            >
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="compare-metric">Metric</Label>
                 <Select
@@ -653,25 +832,41 @@ export function ComparePage() {
               {mode === "time-shift" && (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="compare-agent">Agent</Label>
-                  <Select
+                  <AgentSelect
+                    id="compare-agent"
+                    agents={agents}
                     value={agentId}
-                    items={
-                      agents.length === 0
-                        ? [{ value: "", label: "No agents" }]
-                        : agents.map((agent) => ({ value: agent.id, label: agent.id }))
-                    }
+                    labels={agentLabels}
                     onValueChange={(value) => {
-                      if (value != null) setAgentId(value);
+                      setAgentId(value);
+                      const nextAgent = agents.find((a) => a.id === value) ?? null;
+                      if (isAgentOffline(nextAgent)) {
+                        applyTimeShiftRange(
+                          presetTimeShift(WINDOW_MS["15m"], timeShiftAnchorNow(nextAgent)),
+                        );
+                      }
+                    }}
+                  />
+                </div>
+              )}
+
+              {showDeviceSelect && (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="compare-device">Device</Label>
+                  <Select
+                    value={activeDeviceId}
+                    items={deviceOptions}
+                    onValueChange={(value) => {
+                      if (value != null) setSelectedDeviceId(value);
                     }}
                   >
-                    <SelectTrigger id="compare-agent" className="font-mono">
-                      <SelectValue placeholder="No agents" />
+                    <SelectTrigger id="compare-device" className="font-mono">
+                      <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {agents.length === 0 && <SelectItem value="">No agents</SelectItem>}
-                      {agents.map((agent) => (
-                        <SelectItem key={agent.id} value={agent.id} className="font-mono">
-                          {agent.id}
+                      {deviceOptions.map((item) => (
+                        <SelectItem key={item.value} value={item.value} className="font-mono">
+                          {item.label}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -722,7 +917,7 @@ export function ComparePage() {
                     size="xs"
                     variant="outline"
                     onClick={() =>
-                      applyTimeShiftRange(presetTimeShift(WINDOW_MS["15m"], Date.now()))
+                      applyTimeShiftRange(presetTimeShift(WINDOW_MS["15m"], timeShiftAnchorNow()))
                     }
                   >
                     Last 15m vs Previous 15m
@@ -731,7 +926,7 @@ export function ComparePage() {
                     size="xs"
                     variant="outline"
                     onClick={() =>
-                      applyTimeShiftRange(presetTimeShift(WINDOW_MS["1h"], Date.now()))
+                      applyTimeShiftRange(presetTimeShift(WINDOW_MS["1h"], timeShiftAnchorNow()))
                     }
                   >
                     Last 1h vs Previous 1h
@@ -739,7 +934,9 @@ export function ComparePage() {
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={() => applyTimeShiftRange(presetTodayVsYesterday(Date.now()))}
+                    onClick={() =>
+                      applyTimeShiftRange(presetTodayVsYesterday(timeShiftAnchorNow()))
+                    }
                   >
                     Today vs Yesterday
                   </Button>
@@ -799,6 +996,7 @@ export function ComparePage() {
                   <div className="flex flex-wrap gap-2">
                     {agents.map((a) => {
                       const selected = multiAgents.includes(a.id);
+                      const label = agentLabels.get(a.id) ?? a.id;
                       return (
                         <Button
                           key={a.id}
@@ -806,9 +1004,11 @@ export function ComparePage() {
                           size="xs"
                           variant={selected ? "secondary" : "outline"}
                           onClick={() => toggleMultiAgent(a.id)}
-                          className="font-mono"
+                          title={agentTooltip(a)}
+                          className={cn(!agentHasFriendlyName(a) && "font-mono")}
                         >
-                          {a.id}
+                          <StatusDot tone={isAgentOnline(a) ? "online" : "offline"} />
+                          {label}
                         </Button>
                       );
                     })}
@@ -824,7 +1024,7 @@ export function ComparePage() {
                       onClick={() => {
                         setMultiPreset(p);
                         if (p !== "custom") {
-                          const range = windowRangeMs(WINDOW_MS[p], Date.now());
+                          const range = windowRangeMs(WINDOW_MS[p], multiAgentAnchorNow());
                           setCustomFrom(toDatetimeLocalValue(range.from));
                           setCustomTo(toDatetimeLocalValue(range.to));
                         }

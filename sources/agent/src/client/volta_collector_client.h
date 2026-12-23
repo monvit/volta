@@ -4,6 +4,8 @@
 #include <chrono>
 #include <filesystem>
 #include <memory>
+#include <stop_token>
+#include <string>
 
 #include "config/config.h"
 #include "connect_reactor.h"
@@ -27,12 +29,13 @@ class Client final : public IMessageHandler {
          std::unique_ptr<logging::Logger> logger);
   ~Client() override = default;
 
-  void Connect();
+  void Connect(std::stop_token stop_token = {});
   void OnMessage(
       const ::volta::ControlMessage& msg) override;  // IMessageHandler
 
   static std::shared_ptr<grpc::Channel> CreateChannel(
-      const std::string& address);
+      const std::string& address, std::stop_token stop_token = {},
+      std::chrono::milliseconds timeout = std::chrono::seconds(5));
 
  private:
   void SendData();
@@ -44,13 +47,14 @@ class Client final : public IMessageHandler {
   std::string id_ = "";
   config::Config& config_;
   std::shared_ptr<::volta::agent::MetricsBuffer> buffer_;
-
-  std::unique_ptr<::volta::VoltaCollector::Stub> stub_;
-  std::unique_ptr<ConnectReactor> connect_reactor_;
-  std::unique_ptr<StreamMetricsReactor> stream_data_reactor_;
   std::unique_ptr<logging::Logger> logger_;
 
-  static std::filesystem::path kUUIDFile;
+  std::unique_ptr<::volta::VoltaCollector::Stub> stub_;
+  std::stop_token stop_token_;
+  // Destroyed in reverse order: connect_reactor_ stops before
+  // stream_data_reactor_, and both stop before logger_.
+  std::unique_ptr<StreamMetricsReactor> stream_data_reactor_;
+  std::unique_ptr<ConnectReactor> connect_reactor_;
 };
 
 }  // namespace client

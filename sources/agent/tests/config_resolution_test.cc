@@ -13,6 +13,7 @@
 #include "collectors/collector.h"
 #include "config/config_loader.h"
 #include "gtest/gtest.h"
+#include "utils/utils.h"
 
 namespace volta {
 namespace agent {
@@ -119,6 +120,7 @@ TEST_F(ConfigResolutionTest, SerializesAndReloadsDefaultConfig) {
   EXPECT_EQ(reloaded.requestedMetrics, defaults.requestedMetrics);
   EXPECT_EQ(reloaded.buffered_time_window, defaults.buffered_time_window);
   EXPECT_EQ(reloaded.log_level, defaults.log_level);
+  EXPECT_EQ(reloaded.uuid_path, defaults.uuid_path);
   for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
     EXPECT_EQ(CPU_ISSET(cpu, &reloaded.core_affinity),
               CPU_ISSET(cpu, &defaults.core_affinity));
@@ -131,6 +133,26 @@ TEST_F(ConfigResolutionTest, LoadsLoggingOptions) {
 
   const auto loaded = ConfigLoader::LoadConfig(config_path);
   EXPECT_EQ(loaded.log_level, logging::LogLevel::DEBUG_LEVEL);
+}
+
+TEST_F(ConfigResolutionTest, LoadsUuidPathOption) {
+  const auto custom_path = tmp_.path() / "custom" / "my-agent.uuid";
+  const auto config_path =
+      WriteFile(tmp_.path(), "uuid.conf",
+                "uuid_path = \"" + custom_path.string() + "\"\n");
+
+  const auto loaded = ConfigLoader::LoadConfig(config_path);
+  EXPECT_EQ(loaded.uuid_path, custom_path);
+
+  const auto empty_config =
+      WriteFile(tmp_.path(), "uuid-empty.conf", "uuid_path = \"\"\n");
+  EXPECT_EQ(ConfigLoader::LoadConfig(empty_config).uuid_path,
+            std::filesystem::path(Config::kDefaultUuidPath));
+
+  const auto wrong_type =
+      WriteFile(tmp_.path(), "uuid-int.conf", "uuid_path = 123\n");
+  EXPECT_EQ(ConfigLoader::LoadConfig(wrong_type).uuid_path,
+            std::filesystem::path(Config::kDefaultUuidPath));
 }
 
 TEST_F(ConfigResolutionTest, ParseAgentOptions) {
@@ -167,6 +189,43 @@ TEST_F(ConfigResolutionTest, ParseAgentOptions) {
 
   const char* argv8[] = {"prog", "--log-level", "invalid"};
   EXPECT_FALSE(cli::ParseAgentOptions(3, argv8).has_value());
+
+  const char* argv9[] = {"prog", "--alias", "  lab-box  "};
+  auto o9 = cli::ParseAgentOptions(3, argv9);
+  ASSERT_TRUE(o9.has_value());
+  EXPECT_EQ(o9->alias, "lab-box");
+
+  const char* argv10[] = {"prog", "--alias=lab-2"};
+  auto o10 = cli::ParseAgentOptions(2, argv10);
+  ASSERT_TRUE(o10.has_value());
+  EXPECT_EQ(o10->alias, "lab-2");
+
+  const char* argv11[] = {"prog", "--alias=węzeł-2"};
+  EXPECT_FALSE(cli::ParseAgentOptions(2, argv11).has_value());
+
+  const char* argv12[] = {"prog", "--alias="};
+  EXPECT_FALSE(cli::ParseAgentOptions(2, argv12).has_value());
+
+  const char* argv13[] = {"prog", "--uuid-path", "/var/lib/volta/custom.uuid"};
+  auto o13 = cli::ParseAgentOptions(3, argv13);
+  ASSERT_TRUE(o13.has_value());
+  ASSERT_TRUE(o13->uuid_path.has_value());
+  EXPECT_EQ(*o13->uuid_path, "/var/lib/volta/custom.uuid");
+
+  const char* argv14[] = {"prog", "--uuid-path=/tmp/agent.uuid"};
+  auto o14 = cli::ParseAgentOptions(2, argv14);
+  ASSERT_TRUE(o14.has_value());
+  ASSERT_TRUE(o14->uuid_path.has_value());
+  EXPECT_EQ(*o14->uuid_path, "/tmp/agent.uuid");
+
+  const char* argv15[] = {"prog", "--uuid-path"};
+  EXPECT_FALSE(cli::ParseAgentOptions(2, argv15).has_value());
+
+  const char* argv16[] = {"prog", "--uuid-path", ""};
+  EXPECT_FALSE(cli::ParseAgentOptions(3, argv16).has_value());
+
+  const char* argv17[] = {"prog", "--uuid-path="};
+  EXPECT_FALSE(cli::ParseAgentOptions(2, argv17).has_value());
 }
 
 TEST_F(ConfigResolutionTest, ResolutionPrecedence) {
@@ -264,6 +323,40 @@ TEST_F(ConfigResolutionTest, RelativeConfigPath) {
   ASSERT_TRUE(resolved.path.has_value());
   EXPECT_EQ(*resolved.path, std::filesystem::path("rel.conf"));
   EXPECT_EQ(resolved.source, ConfigSource::kCli);
+}
+
+TEST_F(ConfigResolutionTest, LoadsAndSerializesAlias) {
+  const auto path =
+      WriteFile(tmp_.path(), "alias.conf", "alias = \"  lab-gpu-01  \"\n");
+  const auto loaded = ConfigLoader::LoadConfig(path);
+  ASSERT_TRUE(loaded.alias.has_value());
+  EXPECT_EQ(*loaded.alias, "lab-gpu-01");
+
+  const auto serialized_path = WriteFile(tmp_.path(), "roundtrip.conf",
+                                         ConfigLoader::SerializeConfig(loaded));
+  const auto reloaded = ConfigLoader::LoadConfig(serialized_path);
+  ASSERT_TRUE(reloaded.alias.has_value());
+  EXPECT_EQ(*reloaded.alias, "lab-gpu-01");
+}
+
+TEST_F(ConfigResolutionTest, RejectsInvalidAliasInConfig) {
+  const std::string too_long(utils::kMaxAliasLength + 1, 'a');
+  EXPECT_FALSE(
+      ConfigLoader::LoadConfig(
+          WriteFile(tmp_.path(), "long.conf", "alias = \"" + too_long + "\"\n"))
+          .alias.has_value());
+  EXPECT_FALSE(ConfigLoader::LoadConfig(WriteFile(tmp_.path(), "ctrl.conf",
+                                                  "alias = \"node\\n1\"\n"))
+                   .alias.has_value());
+  EXPECT_FALSE(ConfigLoader::LoadConfig(
+                   WriteFile(tmp_.path(), "empty.conf", "alias = \"   \"\n"))
+                   .alias.has_value());
+
+  const std::string max_len(utils::kMaxAliasLength, 'a');
+  const auto max_loaded = ConfigLoader::LoadConfig(
+      WriteFile(tmp_.path(), "max.conf", "alias = \"  " + max_len + "  \"\n"));
+  ASSERT_TRUE(max_loaded.alias.has_value());
+  EXPECT_EQ(*max_loaded.alias, max_len);
 }
 
 }  // namespace

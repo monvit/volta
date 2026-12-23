@@ -2,12 +2,14 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -21,6 +23,7 @@ const (
 	defaultFlushInterval = time.Second
 	ingestQueueSize      = 1024
 	maxQueryLimit        = 100000
+	MaxPerSeriesLimit    = 500
 )
 
 type Point struct {
@@ -32,7 +35,11 @@ type Point struct {
 }
 
 func (p Point) vals() []any {
-	return []any{p.TS, p.AgentID, p.MetricType, p.DeviceID, p.Value}
+	deviceID := ""
+	if p.DeviceID != nil {
+		deviceID = *p.DeviceID
+	}
+	return []any{p.TS, p.AgentID, p.MetricType, deviceID, p.Value}
 }
 
 type Store struct {
@@ -122,6 +129,11 @@ func (s *Store) Ingest(agentID string, batch *pbt.MetricBatch) {
 	case <-s.done:
 		return
 	default:
+	}
+
+	if _, err := uuid.Parse(agentID); err != nil {
+		logger.Warn("db: dropping batch with invalid agent id %q", agentID)
+		return
 	}
 
 	points := pointsFromBatch(agentID, batch)
@@ -266,20 +278,71 @@ type SeriesFilter struct {
 	DeviceID   string
 }
 
+type SeriesKey struct {
+	MetricType int16   `json:"metric_type"`
+	DeviceID   *string `json:"device_id,omitempty"`
+}
+
 type QueryOptions struct {
-	AgentID     string
-	MetricType  *int16
-	MetricTypes []int16
-	Series      []SeriesFilter
-	From        time.Time
-	To          time.Time
-	Limit       int
-	Newest      bool
+	AgentID        string
+	MetricType     *int16
+	MetricTypes    []int16
+	DeviceID       *string
+	Series         []SeriesFilter
+	From           time.Time
+	To             time.Time
+	Limit          int
+	Newest         bool
+	PerSeriesLimit int
+}
+
+var ErrInvalidAgentID = errors.New("db: invalid agent id")
+
+func (s *Store) ListSeries(ctx context.Context, agentID string, from, to time.Time) ([]SeriesKey, error) {
+	if _, err := uuid.Parse(agentID); err != nil {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidAgentID, agentID)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT metric_type, device_id
+		FROM metrics
+		WHERE agent_id = $1 AND ts >= $2 AND ts <= $3
+		ORDER BY metric_type ASC, device_id ASC`,
+		agentID, from, to,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("db: list series: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]SeriesKey, 0)
+	for rows.Next() {
+		var k SeriesKey
+		var deviceID string
+		if err := rows.Scan(&k.MetricType, &deviceID); err != nil {
+			return nil, fmt.Errorf("db: scan series: %w", err)
+		}
+		if deviceID != "" {
+			k.DeviceID = &deviceID
+		}
+		out = append(out, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("db: iterate series: %w", err)
+	}
+
+	return out, nil
 }
 
 func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
+	if _, err := uuid.Parse(o.AgentID); err != nil {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidAgentID, o.AgentID)
+	}
 	if o.Limit <= 0 || o.Limit > maxQueryLimit {
 		o.Limit = maxQueryLimit
+	}
+	if o.PerSeriesLimit > MaxPerSeriesLimit {
+		o.PerSeriesLimit = MaxPerSeriesLimit
 	}
 
 	q, args := buildMetricsQuery(o)
@@ -289,18 +352,22 @@ func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
 	}
 	defer rows.Close()
 
-	var out []Point
+	out := make([]Point, 0)
 	for rows.Next() {
 		var p Point
-		if err := rows.Scan(&p.TS, &p.AgentID, &p.MetricType, &p.DeviceID, &p.Value); err != nil {
+		var deviceID string
+		if err := rows.Scan(&p.TS, &p.AgentID, &p.MetricType, &deviceID, &p.Value); err != nil {
 			return nil, fmt.Errorf("db: scan metric: %w", err)
+		}
+		if deviceID != "" {
+			p.DeviceID = &deviceID
 		}
 		out = append(out, p)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("db: iterate metrics: %w", err)
 	}
-	if o.Newest {
+	if o.Newest || o.PerSeriesLimit > 0 {
 		slices.Reverse(out)
 	}
 
@@ -308,18 +375,63 @@ func (s *Store) Query(ctx context.Context, o QueryOptions) ([]Point, error) {
 }
 
 func buildMetricsQuery(o QueryOptions) (string, []any) {
+	if o.PerSeriesLimit > 0 {
+		return buildPerSeriesMetricsQuery(o)
+	}
+
 	q := `SELECT ts, agent_id, metric_type, device_id, value
 		FROM metrics
 		WHERE agent_id = $1 AND ts >= $2 AND ts <= $3`
 	args := []any{o.AgentID, o.From, o.To}
+	q, args = appendMetricFilters(q, args, o)
 
+	order := "ASC"
+	if o.Newest {
+		order = "DESC"
+	}
+	q += fmt.Sprintf(" ORDER BY ts %s LIMIT %d", order, o.Limit)
+	return q, args
+}
+
+// buildPerSeriesMetricsQuery returns the newest PerSeriesLimit raw samples of
+// every (metric_type, device_id) series in the window, ordered descending so
+// Query can reverse the result into chronological order.
+func buildPerSeriesMetricsQuery(o QueryOptions) (string, []any) {
+	args := []any{o.AgentID, o.From, o.To}
+	seriesFilter, args := appendMetricFilters("", args, o)
+	args = append(args, o.PerSeriesLimit)
+	perSeriesArg := len(args)
+
+	q := fmt.Sprintf(`WITH series AS (
+			SELECT DISTINCT metric_type, device_id
+			FROM metrics
+			WHERE agent_id = $1 AND ts >= $2 AND ts <= $3%s
+		)
+		SELECT m.ts, m.agent_id, m.metric_type, m.device_id, m.value
+		FROM series s
+		CROSS JOIN LATERAL (
+			SELECT ts, agent_id, metric_type, device_id, value
+			FROM metrics
+			WHERE agent_id = $1
+				AND metric_type = s.metric_type
+				AND device_id = s.device_id
+				AND ts >= $2 AND ts <= $3
+			ORDER BY ts DESC
+			LIMIT $%d
+		) m
+		ORDER BY m.ts DESC, m.metric_type DESC, m.device_id DESC
+		LIMIT %d`, seriesFilter, perSeriesArg, o.Limit)
+	return q, args
+}
+
+func appendMetricFilters(q string, args []any, o QueryOptions) (string, []any) {
 	switch {
 	case len(o.Series) > 0:
 		parts := make([]string, 0, len(o.Series))
 		for _, series := range o.Series {
 			n := len(args) + 1
 			if series.DeviceID == "" || series.DeviceID == "system" {
-				parts = append(parts, fmt.Sprintf("(metric_type = $%d AND (device_id IS NULL OR device_id = '' OR device_id = 'system'))", n))
+				parts = append(parts, fmt.Sprintf("(metric_type = $%d AND device_id IN ('', 'system'))", n))
 				args = append(args, series.MetricType)
 				continue
 			}
@@ -335,10 +447,13 @@ func buildMetricsQuery(o QueryOptions) (string, []any) {
 		args = append(args, *o.MetricType)
 	}
 
-	order := "ASC"
-	if o.Newest {
-		order = "DESC"
+	if len(o.Series) == 0 && o.DeviceID != nil && *o.DeviceID != "" {
+		if *o.DeviceID == "system" {
+			q += " AND device_id IN ('', 'system')"
+		} else {
+			q += fmt.Sprintf(" AND device_id = $%d", len(args)+1)
+			args = append(args, *o.DeviceID)
+		}
 	}
-	q += fmt.Sprintf(" ORDER BY ts %s LIMIT %d", order, o.Limit)
 	return q, args
 }

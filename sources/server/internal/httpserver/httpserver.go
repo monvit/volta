@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,28 +9,38 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/monvit/volta/server/internal/alias"
 	"github.com/monvit/volta/server/internal/analysis"
 	commandrouter "github.com/monvit/volta/server/internal/commandRouter"
 	dbstore "github.com/monvit/volta/server/internal/db"
 	"github.com/monvit/volta/server/internal/hub"
 	"github.com/monvit/volta/server/internal/logger"
 	"github.com/monvit/volta/server/internal/registry"
+	"github.com/monvit/volta/server/internal/session"
 	pbt "github.com/monvit/volta/server/pb/types"
 )
 
-// ── HTTP Server ───────────────────────────────────────────────────────────────
+// ── HTTP Server ──────────────────────────────────────────────────────────────
 
 type metricStore interface {
 	Query(context.Context, dbstore.QueryOptions) ([]dbstore.Point, error)
+	ListSeries(ctx context.Context, agentID string, from, to time.Time) ([]dbstore.SeriesKey, error)
+	ListAgents(context.Context) ([]dbstore.AgentRecord, error)
+	UpsertAgent(ctx context.Context, id, hostname, agentAlias string, seenAt time.Time) (dbstore.AgentRecord, error)
+	GetAgentsByIDs(ctx context.Context, ids []string) (map[string]dbstore.AgentRecord, error)
+	SetAgentUserAlias(ctx context.Context, id string, userAlias *string) (dbstore.AgentRecord, error)
 }
 
 type HTTPServer struct {
@@ -79,6 +90,8 @@ func (s *HTTPServer) routes() *chi.Mux {
 
 	mux.Route("/api", func(r chi.Router) {
 		r.Get("/agents", s.HandleListAgents)
+		r.Patch("/agents/{id}", s.HandleUpdateAgent)
+		r.Get("/agents/{id}/series", s.HandleAgentSeries)
 		r.Get("/agents/{id}/metrics", s.HandleAgentMetrics)
 		r.Post("/agents/{id}/analyze", s.HandleAnalyze)
 		r.Post("/agents/{id}/report", s.HandleReport)
@@ -124,7 +137,7 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept")
 
 			if r.Method == http.MethodOptions {
@@ -137,22 +150,196 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 	}
 }
 
-// ── Handlers ──────────────────────────────────────────────────────────────────
+// ── Handlers ─────────────────────────────────────────────────────────────────
+
+func timestampOrNil(t time.Time) *timestamppb.Timestamp {
+	if t.IsZero() {
+		return nil
+	}
+	return timestamppb.New(t.UTC())
+}
+
+func toProtoAgent(id, hostname, effectiveAlias string, connected bool, lastSeen time.Time) *pbt.Agent {
+	status := pbt.AgentStatus_AGENT_STATUS_DISCONNECTED
+	if connected {
+		status = pbt.AgentStatus_AGENT_STATUS_CONNECTED
+	}
+	return &pbt.Agent{
+		Id:       id,
+		Status:   status,
+		Hostname: hostname,
+		Alias:    effectiveAlias,
+		LastSeen: timestampOrNil(lastSeen),
+	}
+}
+
+func compareAgents(a, b *pbt.Agent) int {
+	aOnline := a.Status == pbt.AgentStatus_AGENT_STATUS_CONNECTED
+	bOnline := b.Status == pbt.AgentStatus_AGENT_STATUS_CONNECTED
+	if aOnline != bOnline {
+		if aOnline {
+			return -1
+		}
+		return 1
+	}
+	switch {
+	case a.LastSeen != nil && b.LastSeen != nil:
+		if c := b.LastSeen.AsTime().Compare(a.LastSeen.AsTime()); c != 0 {
+			return c
+		}
+	case a.LastSeen != nil:
+		return -1
+	case b.LastSeen != nil:
+		return 1
+	}
+	return cmp.Compare(a.Id, b.Id)
+}
 
 // GET /api/agents
 func (s *HTTPServer) HandleListAgents(w http.ResponseWriter, r *http.Request) {
-	sessions := s.registry.List()
-
-	agents := make([]*pbt.Agent, 0, len(sessions))
-	for _, sess := range sessions {
-		agents = append(agents, &pbt.Agent{
-			Id:     sess.ID,
-			Status: pbt.AgentStatus_AGENT_STATUS_CONNECTED, // TODO: track status
-			// ConnectedAt: sess.Info.ConnectedAt,
-		})
+	var records []dbstore.AgentRecord
+	if s.store != nil {
+		var err error
+		records, err = s.store.ListAgents(r.Context())
+		if err != nil {
+			logger.Error("db list agents failed, falling back to live sessions: %v", err)
+		}
 	}
 
+	var live map[string]*session.AgentSession
+	if s.registry != nil {
+		sessions := s.registry.List()
+		live = make(map[string]*session.AgentSession, len(sessions))
+		for _, sess := range sessions {
+			live[sess.ID] = sess
+		}
+	}
+
+	agents := make([]*pbt.Agent, 0, len(records)+len(live))
+	for _, rec := range records {
+		_, online := live[rec.ID]
+		delete(live, rec.ID)
+		agents = append(agents, toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias(), online, rec.LastSeen))
+	}
+	for _, sess := range live {
+		agents = append(agents, toProtoAgent(sess.ID, sess.Hostname, sess.AgentAlias, true, time.Time{}))
+	}
+
+	slices.SortFunc(agents, compareAgents)
 	writeJSON(w, http.StatusOK, &pbt.ListAgentsResponse{Agents: agents})
+}
+
+// PATCH /api/agents/{id}
+func (s *HTTPServer) HandleUpdateAgent(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		http.Error(w, "database is disabled", http.StatusServiceUnavailable)
+		return
+	}
+
+	agentID := chi.URLParam(r, "id")
+	if agentID == "" {
+		http.Error(w, "missing agent id", http.StatusBadRequest)
+		return
+	}
+
+	// Decode into a raw map so omitted "alias" (400) is distinct from explicit "alias": null (clear).
+	defer r.Body.Close()
+	var body map[string]json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	rawAlias, ok := body["alias"]
+	if !ok {
+		http.Error(w, "missing alias field", http.StatusBadRequest)
+		return
+	}
+
+	var aliasVal *string
+	if err := json.Unmarshal(rawAlias, &aliasVal); err != nil {
+		http.Error(w, "alias must be a string or null", http.StatusBadRequest)
+		return
+	}
+
+	var userAlias *string
+	if aliasVal != nil {
+		normalized, err := alias.Normalize(*aliasVal)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("invalid alias: at most %d printable ASCII characters", alias.MaxAliasLength), http.StatusBadRequest)
+			return
+		}
+		if normalized != "" {
+			userAlias = &normalized
+		}
+	}
+
+	var live *session.AgentSession
+	if s.registry != nil {
+		live = s.registry.Get(agentID)
+	}
+
+	rec, err := s.store.SetAgentUserAlias(r.Context(), agentID, userAlias)
+	if errors.Is(err, dbstore.ErrAgentNotFound) && live != nil {
+		// Recover if the agent connected during a transient DB outage.
+		if _, upsertErr := s.store.UpsertAgent(r.Context(), agentID, live.Hostname, live.AgentAlias, time.Now().UTC()); upsertErr != nil {
+			err = upsertErr
+		} else {
+			rec, err = s.store.SetAgentUserAlias(r.Context(), agentID, userAlias)
+		}
+	}
+	if errors.Is(err, dbstore.ErrAgentNotFound) {
+		http.Error(w, "agent not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		logger.Error("set agent alias failed: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	connected := s.registry != nil && s.registry.Get(agentID) != nil
+	writeJSON(w, http.StatusOK, toProtoAgent(rec.ID, rec.Hostname, rec.EffectiveAlias(), connected, rec.LastSeen))
+}
+
+// GET /api/agents/{id}/series
+func (s *HTTPServer) HandleAgentSeries(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		http.Error(w, "database is disabled", http.StatusServiceUnavailable)
+		return
+	}
+
+	agentID := chi.URLParam(r, "id")
+	if _, err := uuid.Parse(agentID); err != nil {
+		http.Error(w, "invalid agent id", http.StatusBadRequest)
+		return
+	}
+
+	from, to, err := parseTimeRange(r)
+	if err != nil {
+		http.Error(w, "invalid from/to timestamps", http.StatusBadRequest)
+		return
+	}
+	if from.After(to) {
+		http.Error(w, "from must be before or equal to to", http.StatusBadRequest)
+		return
+	}
+
+	series, err := s.store.ListSeries(r.Context(), agentID, from, to)
+	if errors.Is(err, dbstore.ErrInvalidAgentID) {
+		http.Error(w, "invalid agent id", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		logger.Error("db list series failed: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	if series == nil {
+		series = []dbstore.SeriesKey{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"series": series})
 }
 
 // GET /api/agents/{id}/metrics
@@ -163,10 +350,18 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 	}
 
 	agentID := chi.URLParam(r, "id")
+	if _, err := uuid.Parse(agentID); err != nil {
+		http.Error(w, "invalid agent id", http.StatusBadRequest)
+		return
+	}
 
 	from, to, err := parseTimeRange(r)
 	if err != nil {
 		http.Error(w, "invalid from/to timestamps", http.StatusBadRequest)
+		return
+	}
+	if from.After(to) {
+		http.Error(w, "from must be before or equal to to", http.StatusBadRequest)
 		return
 	}
 
@@ -181,7 +376,24 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 		metricType = &mt
 	}
 
+	deviceID := optionalTrimmed(r.URL.Query().Get("device_id"))
+
+	perSeriesLimit := 0
+	if raw := r.URL.Query().Get("per_series_limit"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 || v > dbstore.MaxPerSeriesLimit {
+			http.Error(w, "invalid per_series_limit", http.StatusBadRequest)
+			return
+		}
+		perSeriesLimit = v
+	}
+
 	limit := 1000
+	if perSeriesLimit > 0 {
+		// The per-series clause is the real cap. Leave the outer LIMIT at the
+		// store maximum so one chatty series cannot push the others out.
+		limit = 0
+	}
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil || v <= 0 {
@@ -191,17 +403,41 @@ func (s *HTTPServer) HandleAgentMetrics(w http.ResponseWriter, r *http.Request) 
 		limit = v
 	}
 
+	newest := perSeriesLimit > 0
+	if raw := r.URL.Query().Get("newest"); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			http.Error(w, "invalid newest", http.StatusBadRequest)
+			return
+		}
+		if perSeriesLimit > 0 && !v {
+			http.Error(w, "per_series_limit requires newest=true", http.StatusBadRequest)
+			return
+		}
+		newest = v
+	}
+
 	points, err := s.store.Query(r.Context(), dbstore.QueryOptions{
-		AgentID:    agentID,
-		MetricType: metricType,
-		From:       from,
-		To:         to,
-		Limit:      limit,
+		AgentID:        agentID,
+		MetricType:     metricType,
+		DeviceID:       deviceID,
+		From:           from,
+		To:             to,
+		Limit:          limit,
+		Newest:         newest,
+		PerSeriesLimit: perSeriesLimit,
 	})
+	if errors.Is(err, dbstore.ErrInvalidAgentID) {
+		http.Error(w, "invalid agent id", http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		logger.Error("db query failed: %v", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
+	}
+	if points == nil {
+		points = []dbstore.Point{}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"points": points})
@@ -211,6 +447,7 @@ type analyzeRequest struct {
 	From            string                             `json:"from"`
 	To              string                             `json:"to"`
 	MetricTypes     []int16                            `json:"metric_types"`
+	DeviceID        string                             `json:"device_id"`
 	BucketSeconds   int                                `json:"bucket_seconds"`
 	Sigma           float64                            `json:"sigma"`
 	MinPoints       int                                `json:"min_points"`
@@ -238,6 +475,12 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 	}
 	if !s.analyzer.Enabled() {
 		http.Error(w, "analysis is disabled", http.StatusServiceUnavailable)
+		return
+	}
+
+	agentID := chi.URLParam(r, "id")
+	if _, err := uuid.Parse(agentID); err != nil {
+		http.Error(w, "invalid agent id", http.StatusBadRequest)
 		return
 	}
 
@@ -328,10 +571,13 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 		}
 	}
 
+	filterDeviceID := optionalTrimmed(payload.DeviceID)
+
 	limit := s.analyzer.MaxRows()
 	points, err := s.store.Query(r.Context(), dbstore.QueryOptions{
-		AgentID:     chi.URLParam(r, "id"),
+		AgentID:     agentID,
 		MetricTypes: payload.MetricTypes,
+		DeviceID:    filterDeviceID,
 		Series:      series,
 		From:        from,
 		To:          to,
@@ -358,6 +604,9 @@ func (s *HTTPServer) handleAnalysis(w http.ResponseWriter, r *http.Request, repo
 		deviceID := "system"
 		if point.DeviceID != nil && *point.DeviceID != "" {
 			deviceID = *point.DeviceID
+		}
+		if filterDeviceID != nil && len(series) == 0 && deviceID != *filterDeviceID {
+			continue
 		}
 		rows = append(rows, analysis.Point{
 			MetricType:  name,
@@ -421,6 +670,15 @@ func (s *HTTPServer) HandleStreamData(w http.ResponseWriter, r *http.Request) {
 	agentID := chi.URLParam(r, "id")
 
 	if err := s.router.StreamData(agentID); err != nil {
+		if errors.Is(err, commandrouter.ErrAgentNotFound) && s.store != nil {
+			records, dbErr := s.store.GetAgentsByIDs(r.Context(), []string{agentID})
+			if dbErr != nil {
+				logger.Error("db lookup for stream agent %s failed: %v", agentID, dbErr)
+			} else if _, known := records[agentID]; known {
+				http.Error(w, "agent disconnected", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		writeError(w, err)
 		return
 	}
@@ -465,17 +723,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
-var (
-	ErrAgentNotFound     = errors.New("agent not found")
-	ErrAgentDisconnected = errors.New("agent disconnected")
-)
-
 func writeError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, ErrAgentNotFound):
-		http.Error(w, err.Error(), http.StatusNotFound)
-	case errors.Is(err, ErrAgentDisconnected):
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	case errors.Is(err, commandrouter.ErrAgentNotFound):
+		http.Error(w, "agent not found", http.StatusNotFound)
+	case errors.Is(err, commandrouter.ErrAgentDisconnected):
+		http.Error(w, "agent disconnected", http.StatusServiceUnavailable)
 	default:
 		logger.Error("internal error: %v", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -486,6 +739,13 @@ func readBody(r *http.Request) []byte {
 	defer r.Body.Close()
 	data, _ := io.ReadAll(r.Body)
 	return data
+}
+
+func optionalTrimmed(s string) *string {
+	if trimmed := strings.TrimSpace(s); trimmed != "" {
+		return &trimmed
+	}
+	return nil
 }
 
 func analysisSeries(pairs [][2]string) ([]dbstore.SeriesFilter, error) {
@@ -529,22 +789,21 @@ func parseTimeRange(r *http.Request) (time.Time, time.Time, error) {
 
 func parseTimeRangeValues(fromValues, toValues []string) (time.Time, time.Time, error) {
 	to := time.Now()
-	from := to.Add(-time.Hour)
-
-	for _, v := range fromValues {
-		t, err := time.Parse(time.RFC3339Nano, v)
-		if err != nil {
-			return time.Time{}, time.Time{}, err
-		}
-		from = t
-	}
-
 	for _, v := range toValues {
 		t, err := time.Parse(time.RFC3339Nano, v)
 		if err != nil {
 			return time.Time{}, time.Time{}, err
 		}
 		to = t
+	}
+
+	from := to.Add(-time.Hour)
+	for _, v := range fromValues {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+		from = t
 	}
 
 	return from.UTC(), to.UTC(), nil

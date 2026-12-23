@@ -1,8 +1,8 @@
 hooks:
 	chmod +x scripts/hooks/pre-commit
-	cd scripts/hooks && ln -sfr ./pre-commit ../../.git/hooks/pre-commit
+	git config core.hooksPath scripts/hooks
 
-.PHONY: docker-up docker-down docker-build docker-logs \
+.PHONY: hooks docker-up docker-down docker-build docker-logs \
         docker-server docker-agent docker-build-server docker-build-agent
 
 docker-build:

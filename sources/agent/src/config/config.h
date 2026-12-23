@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -44,6 +45,7 @@ struct Config {
   static constexpr int32_t kDefaultTimeWindowMs = 2000;
   static constexpr char const* kDefaultServerAddress = "localhost";
   static constexpr const char* kDefaultDumpPath = "/var/lib/volta/dumps";
+  static constexpr const char* kDefaultUuidPath = "agent.uuid";
   static constexpr uint16_t kDefaultServerPort = 5000;
   static inline cpu_set_t kDefaultAffinity = [] {
     cpu_set_t mask;
@@ -66,7 +68,9 @@ struct Config {
   std::chrono::milliseconds buffered_time_window =
       std::chrono::milliseconds(kDefaultTimeWindowMs);
   std::filesystem::path dump_dir = kDefaultDumpPath;
+  std::filesystem::path uuid_path = kDefaultUuidPath;
   logging::LogLevel log_level = logging::LogLevel::INFO_LEVEL;
+  std::optional<std::string> alias;
 };
 
 }  // namespace config

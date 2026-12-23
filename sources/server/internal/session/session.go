@@ -17,11 +17,13 @@ import (
 )
 
 type AgentSession struct {
-	ID     string
-	stream pb.VoltaCollector_ConnectServer
-	sendCh chan *pbt.ControlMessage
-	ctx    context.Context
-	cancel context.CancelFunc
+	ID         string
+	Hostname   string
+	AgentAlias string
+	stream     pb.VoltaCollector_ConnectServer
+	sendCh     chan *pbt.ControlMessage
+	ctx        context.Context
+	cancel     context.CancelFunc
 }
 
 func New(id string, stream pb.VoltaCollector_ConnectServer) *AgentSession {
@@ -35,6 +37,11 @@ func New(id string, stream pb.VoltaCollector_ConnectServer) *AgentSession {
 	}
 }
 
+// Close unblocks any pending sends when the session cannot be started or ends.
+func (s *AgentSession) Close() {
+	s.cancel()
+}
+
 func (s *AgentSession) Run() error {
 	defer s.cancel()
 	logger.Debug("Session[%v] started", s.ID)
@@ -44,9 +51,6 @@ func (s *AgentSession) Run() error {
 	eg.Go(s.recv)
 	eg.Go(s.send)
 
-	// msg := controlmessage.New(pbt.MessageType_MESSAGE_STREAM_DATA)
-	// s.Send(msg)
-
 	if err := eg.Wait(); err != nil {
 		log.Error("Session[%v]: %v", s.ID, err)
 		return err
@@ -55,6 +59,8 @@ func (s *AgentSession) Run() error {
 	return nil
 }
 
+var ErrDisconnected = errors.New("agent disconnected")
+
 // NOTE: MUST be called while s.send is running, otherwise it will block indefinitely
 func (s *AgentSession) Send(msg *pbt.ControlMessage) error {
 	// TODO: aliases for control messages, so that not every message could be sent?
@@ -62,7 +68,7 @@ func (s *AgentSession) Send(msg *pbt.ControlMessage) error {
 	case s.sendCh <- msg:
 		return nil
 	case <-s.ctx.Done():
-		return fmt.Errorf("agent %s disconnected", s.ID)
+		return fmt.Errorf("agent %s: %w", s.ID, ErrDisconnected)
 	}
 }
 

@@ -10,59 +10,98 @@ StreamMetricsReactor::StreamMetricsReactor(
     OnDoneCallback on_done, std::unique_ptr<logging::Logger> logger)
     : on_done_(std::move(on_done)),
       logger_(std::move(logger)),
-      buffer_(buffer) {
+      buffer_(std::move(buffer)) {
   logger_->Log(logging::LogLevel::INFO_LEVEL,
                "Starting StreamMetricsReactor for agent {}", id);
   context_.AddMetadata("agent-id", id);
   stub->async()->StreamMetrics(&context_, this);
 
-  StartCall();
+  // Hold keeps OnDone from firing while poll_thread_ may still call StartWrite.
+  AddHold();
   StartRead(&ack_msg_);
+  StartCall();
 
-  poll_thread_ = std::jthread([this](std::stop_token st) {
-    // TODO: we should consider using a more efficient synchronization mechanism
-    // to avoid polling in a loop like this, e.g. condition variable or similar
-    // to wake up immediately when new metrics are available or when an ACK is
-    // received, instead of just sleeping for a fixed interval.
-    while (!st.stop_requested()) {
-      if (st.stop_requested()) break;
+  try {
+    poll_thread_ = std::thread([this] { PollLoop(); });
+  } catch (...) {
+    RemoveHold();
+    Stop();
+    throw;
+  }
+}
 
-      bool has_pending = false;
-      {
-        std::lock_guard l(snapshot_mu_);
-        has_pending = !pending_snapshots_.empty();
-      }
+StreamMetricsReactor::~StreamMetricsReactor() { Stop(); }
 
-      if (!has_pending) {
-        EnqueueMetrics();
-
-        {
-          std::lock_guard l(snapshot_mu_);
-          has_pending = !pending_snapshots_.empty();
-        }
-
-        if (!has_pending) {
-          // No metrics in the buffer, wait a bit before polling again.
-          // TODO: use condition variable or similar to wake up immediately when
-          // new metrics are available???
-          std::this_thread::sleep_for(std::chrono::seconds(1));
-        } else {
-          Write();
-        }
-        continue;
-      }
-
-      // TODO: better handling of polling interval, maybe dynamic based on how
-      // fast metrics are produced and acked?
-      std::this_thread::sleep_for(std::chrono::seconds(2));
+void StreamMetricsReactor::Cancel() {
+  bool should_cancel = false;
+  {
+    std::lock_guard l(mu_);
+    closed_ = true;
+    if (!done_ && !cancelled_) {
+      cancelled_ = true;
+      should_cancel = true;
     }
-  });
+    cv_.notify_all();
+  }
+  if (should_cancel) {
+    context_.TryCancel();
+  }
+}
+
+void StreamMetricsReactor::Stop() {
+  Cancel();
+  if (poll_thread_.joinable()) {
+    poll_thread_.join();
+  }
+  std::unique_lock l(mu_);
+  cv_.wait(l, [this] { return done_; });
+}
+
+bool StreamMetricsReactor::IsDone() {
+  std::lock_guard l(mu_);
+  return done_;
+}
+
+void StreamMetricsReactor::PollLoop() {
+  struct HoldGuard {
+    StreamMetricsReactor* self;
+    ~HoldGuard() { self->RemoveHold(); }
+  } hold_guard{this};
+
+  while (true) {
+    std::unique_lock l(mu_);
+    if (closed_) break;
+    if (!pending_snapshots_.empty()) {
+      cv_.wait_for(l, std::chrono::seconds(2), [this] { return closed_; });
+      continue;
+    }
+    l.unlock();
+
+    EnqueueMetrics();
+    l.lock();
+    if (closed_) break;
+    if (!pending_snapshots_.empty()) {
+      l.unlock();
+      Write();
+    } else {
+      cv_.wait_for(l, std::chrono::seconds(1), [this] { return closed_; });
+    }
+  }
 }
 
 void StreamMetricsReactor::OnReadDone(bool ok) {
   if (!ok) {
-    logger_->Log(logging::LogLevel::ERROR_LEVEL,
-                 "StreamMetricsReactor read failed");
+    bool cancelled = false;
+    {
+      std::lock_guard l(mu_);
+      closed_ = true;
+      cancelled = cancelled_;
+      cv_.notify_all();
+    }
+    logger_->Log(cancelled ? logging::LogLevel::DEBUG_LEVEL
+                           : logging::LogLevel::ERROR_LEVEL,
+                 "StreamMetricsReactor read {}",
+                 cancelled ? "cancelled" : "failed");
     return;
   }
 
@@ -70,21 +109,21 @@ void StreamMetricsReactor::OnReadDone(bool ok) {
   logger_->Log(logging::LogLevel::NOISY_LEVEL, "Received ACK for batch_id {}",
                batch_id);
 
+  bool closed = false;
   {
-    std::lock_guard l(snapshot_mu_);
+    std::lock_guard l(mu_);
     auto it = pending_snapshots_.find(batch_id);
     if (it != pending_snapshots_.end()) {
       auto& [key, snapshot] = it->second;
-      buffer_->GetBuffer(key)->AckSnapshot(snapshot);
+      if (auto series = buffer_->GetBuffer(key)) {
+        series->AckSnapshot(snapshot);
+      }
       pending_snapshots_.erase(it);
     } else {
-      // TODO: Server may have returned an ACK before we added the snapshot to
-      // pending_snapshots_, so this might be a normal occurrence. We should
-      // consider adding some buffering or delay to handle this case more
-      // gracefully instead of just printing an error.
       logger_->Log(logging::LogLevel::WARNING_LEVEL,
                    "Received ACK for unknown batch_id {}", batch_id);
     }
+    closed = closed_;
   }
 
   if (ack_msg_.has_error()) {
@@ -92,46 +131,70 @@ void StreamMetricsReactor::OnReadDone(bool ok) {
                  "Received error in batch ACK: {}", ack_msg_.error());
   }
 
-  StartRead(&ack_msg_);
+  if (!closed) {
+    StartRead(&ack_msg_);
+  }
 }
 
 void StreamMetricsReactor::OnWriteDone(bool ok) {
+  std::unique_lock l(mu_);
+  writing_ = false;
   if (!ok) {
-    logger_->Log(logging::LogLevel::ERROR_LEVEL,
-                 "StreamMetricsReactor write failed");
+    closed_ = true;
+    const bool cancelled = cancelled_;
+    const bool should_cancel = !done_ && !cancelled_;
+    cv_.notify_all();
+    l.unlock();
+    if (should_cancel) {
+      context_.TryCancel();
+    }
+    logger_->Log(cancelled ? logging::LogLevel::DEBUG_LEVEL
+                           : logging::LogLevel::ERROR_LEVEL,
+                 "StreamMetricsReactor write {}",
+                 cancelled ? "cancelled" : "failed");
     return;
   }
-
-  {
-    std::lock_guard l(write_mu_);
-    writerqu_.pop();
-    writing_ = false;
-  }
-
+  writerqu_.pop();
+  l.unlock();
   Write();
 }
 
 void StreamMetricsReactor::OnDone(const grpc::Status& status) {
+  bool cancelled = false;
+  {
+    std::lock_guard l(mu_);
+    cancelled = cancelled_;
+  }
   if (!status.ok()) {
-    logger_->Log(logging::LogLevel::ERROR_LEVEL,
+    const bool expected =
+        cancelled && status.error_code() == grpc::StatusCode::CANCELLED;
+    logger_->Log(expected ? logging::LogLevel::DEBUG_LEVEL
+                          : logging::LogLevel::ERROR_LEVEL,
                  "StreamMetricsReactor finished with error: {}",
                  status.error_message());
   } else {
     logger_->Log(logging::LogLevel::DEBUG_LEVEL,
                  "StreamMetricsReactor finished successfully");
   }
-  on_done_(status);
+  if (on_done_) {
+    on_done_(status);
+  }
+  std::lock_guard l(mu_);
+  done_ = true;
+  cv_.notify_all();
 }
 
 void StreamMetricsReactor::Write() {
-  std::lock_guard<std::mutex> l(write_mu_);
-  if (writing_ || writerqu_.empty()) {
-    return;
+  const ::volta::MetricBatch* msg = nullptr;
+  {
+    std::lock_guard l(mu_);
+    if (writing_ || closed_ || writerqu_.empty()) {
+      return;
+    }
+    writing_ = true;
+    msg = &writerqu_.front();
   }
-
-  writing_ = true;
-  auto& msg = writerqu_.front();
-  StartWrite(&msg);
+  StartWrite(msg);
 }
 
 void StreamMetricsReactor::EnqueueMetrics() {
@@ -143,8 +206,11 @@ void StreamMetricsReactor::EnqueueMetrics() {
 }
 
 void StreamMetricsReactor::EnqueueMetrics(const BufferKey& key) {
-  ::volta::agent::SeriesBuffer::Snapshot snapshot =
-      buffer_->GetBuffer(key)->GetSnapshot();
+  auto series = buffer_->GetBuffer(key);
+  if (!series) {
+    return;
+  }
+  ::volta::agent::SeriesBuffer::Snapshot snapshot = series->GetSnapshot();
 
   if (snapshot.samples.empty()) {
     return;
@@ -178,12 +244,11 @@ void StreamMetricsReactor::EnqueueMetrics(const BufferKey& key) {
 
   batch.set_id(batch_id_counter_.fetch_add(1));
 
-  {
-    std::lock_guard l(snapshot_mu_);
-    pending_snapshots_.emplace(batch.id(), std::make_pair(key, snapshot));
+  std::lock_guard l(mu_);
+  if (closed_) {
+    return;
   }
-
-  std::lock_guard<std::mutex> l(write_mu_);
+  pending_snapshots_.emplace(batch.id(), std::make_pair(key, snapshot));
   writerqu_.push(std::move(batch));
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeftIcon,
   ArrowsClockwiseIcon,
@@ -6,33 +6,50 @@ import {
   ClockCounterClockwiseIcon,
   PulseIcon,
 } from "@phosphor-icons/react";
-import { fetchAgentMetrics, MetricsUnavailableError } from "@/api/client";
-import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import {
+  fetchAgentMetrics,
+  fetchAgentSeries,
+  MetricsUnavailableError,
+  type Agent,
+} from "@/api/client";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Callout } from "@/components/ui/callout";
 import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   DEFAULT_DETAIL_CHART_FILTERS,
   DetailChartFilters,
 } from "@/features/metrics/detail-chart-filters";
+import { HISTORY_RANGE_PRESETS, HistoryRangeBar } from "@/features/metrics/history-range-bar";
+import { DatabaseDisabledState, OfflineBanner } from "@/features/metrics/history-states";
 import { LiveChart } from "@/features/metrics/live-chart";
-import { toDatetimeLocalValue, fromDatetimeLocalValue } from "@/lib/compare";
+import {
+  agentLastSeenMs,
+  defaultHistoryRangeForAgent,
+  historyAnchorMs,
+  isAgentOffline,
+} from "@/lib/agents";
+import {
+  fromDatetimeLocalValue,
+  parseMetricPoints,
+  toDatetimeLocalValue,
+  toRFC3339,
+} from "@/lib/compare";
+import { indexGpuGroups } from "@/lib/gpu-groups";
+import { liveSeriesFromDbKeys } from "@/lib/historical-series";
 import { CATEGORIES, formatMetricValue } from "@/lib/metrics";
 import { computeStats } from "@/lib/stats";
-import { useSelectedAgentId } from "@/stores/agent-store";
+import { useSelectedAgent } from "@/stores/agent-store";
 import { useBaseUrl } from "@/stores/connection-store";
-import { useSeries } from "@/stores/metrics-store";
-import { useDetailSeriesKey, useUiActions } from "@/stores/ui-store";
+import { useSeries, type LiveSeries } from "@/stores/metrics-store";
+import {
+  useDetailSeriesAgentId,
+  useDetailSeriesKey,
+  useDetailSeriesSnapshot,
+  useUiActions,
+} from "@/stores/ui-store";
 
 type DetailMode = "live" | "history";
-
-const RANGE_PRESETS = [
-  { label: "15m", ms: 15 * 60_000 },
-  { label: "1h", ms: 60 * 60_000 },
-  { label: "6h", ms: 6 * 60 * 60_000 },
-  { label: "24h", ms: 24 * 60 * 60_000 },
-] as const;
 
 const METRICS_LIMIT = 50_000;
 
@@ -46,30 +63,123 @@ function pointMatchesDevice(deviceId: string | null | undefined, seriesDeviceId:
 
 export function DetailPage() {
   const detailSeriesKey = useDetailSeriesKey();
-  const { setView, openCompareMetrics } = useUiActions();
-  const series = useSeries()[detailSeriesKey ?? ""];
-  const metricType = series?.type;
-  const seriesDeviceId = series?.deviceId ?? "system";
+  const detailAgentId = useDetailSeriesAgentId();
+  const detailSnapshot = useDetailSeriesSnapshot();
+  const liveSeries = useSeries()[detailSeriesKey ?? ""];
+  const selectedAgent = useSelectedAgent();
+  const { setView } = useUiActions();
+
+  const offline = isAgentOffline(selectedAgent);
+  const snapshotMatches =
+    offline &&
+    detailSnapshot != null &&
+    detailSnapshot.key === detailSeriesKey &&
+    detailAgentId === selectedAgent?.id;
+  const series = liveSeries ?? (snapshotMatches ? detailSnapshot : undefined);
+
+  if (!series || !selectedAgent) {
+    return (
+      <div className="flex h-full min-h-[60vh] flex-col items-center justify-center gap-3 text-center">
+        <p className="text-xs text-muted-foreground">
+          {selectedAgent
+            ? "This metric is not available in the current view."
+            : "No agent selected."}
+        </p>
+        <Button variant="outline" size="sm" onClick={() => setView("dashboard")}>
+          <ArrowLeftIcon /> Back to dashboard
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <DetailPageContent
+      key={`${selectedAgent.id}:${series.key}:${offline ? "offline" : "online"}`}
+      agent={selectedAgent}
+      series={series}
+    />
+  );
+}
+
+function DetailPageContent({ agent, series }: { agent: Agent; series: LiveSeries }) {
+  const { setView, openDetail, openCompareMetrics } = useUiActions();
+  const liveSeriesMap = useSeries();
   const baseUrl = useBaseUrl();
-  const agentId = useSelectedAgentId();
+
+  const offline = isAgentOffline(agent);
+  const initialPreset = offline ? HISTORY_RANGE_PRESETS[1].ms : HISTORY_RANGE_PRESETS[0].ms;
+  const initialRange = defaultHistoryRangeForAgent(agent, initialPreset);
 
   const [chartFilters, setChartFilters] = useState(DEFAULT_DETAIL_CHART_FILTERS);
-  const [mode, setMode] = useState<DetailMode>("live");
+  const [mode, setMode] = useState<DetailMode>(() => (offline ? "history" : "live"));
   const [historyTimes, setHistoryTimes] = useState<number[]>([]);
   const [historyValues, setHistoryValues] = useState<number[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [historyDbDisabled, setHistoryDbDisabled] = useState(false);
-  const [rangePresetMs, setRangePresetMs] = useState<number>(RANGE_PRESETS[0].ms);
-  const [fromLocal, setFromLocal] = useState(() =>
-    toDatetimeLocalValue(Date.now() - RANGE_PRESETS[0].ms),
-  );
-  const [toLocal, setToLocal] = useState(() => toDatetimeLocalValue(Date.now()));
+  const [rangePresetMs, setRangePresetMs] = useState<number>(initialPreset);
+  const [fromLocal, setFromLocal] = useState(() => toDatetimeLocalValue(initialRange.from));
+  const [toLocal, setToLocal] = useState(() => toDatetimeLocalValue(initialRange.to));
+  const [historySeries, setHistorySeries] = useState<LiveSeries[]>([]);
+
+  const metricType = series.type;
+  const seriesDeviceId = series.deviceId;
+  const agentId = agent.id;
+  const lastSeenMs = agentLastSeenMs(agent);
+
+  useEffect(() => {
+    if (!offline) {
+      setHistorySeries([]);
+      return;
+    }
+
+    const fromMs = fromDatetimeLocalValue(fromLocal);
+    const toMs = fromDatetimeLocalValue(toLocal);
+    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) {
+      setHistorySeries([]);
+      return;
+    }
+
+    const controller = new AbortController();
+    const from = toRFC3339(fromMs);
+    const to = toRFC3339(toMs);
+
+    void fetchAgentSeries(baseUrl, agentId, { from, to, signal: controller.signal })
+      .then((keys) => {
+        setHistorySeries(liveSeriesFromDbKeys(keys));
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setHistorySeries([series]);
+      });
+
+    return () => controller.abort();
+  }, [agentId, baseUrl, fromLocal, offline, series, toLocal]);
+
+  const allSeries = useMemo(() => {
+    if (!offline) return liveSeriesMap;
+    const map: Record<string, LiveSeries> = {};
+    for (const item of historySeries) map[item.key] = item;
+    map[series.key] = series;
+    return map;
+  }, [historySeries, liveSeriesMap, offline, series]);
+
+  const gpuGroupByDeviceId = useMemo(() => {
+    if (offline && historySeries.length === 0) return new Map();
+    return indexGpuGroups(Object.values(allSeries));
+  }, [allSeries, historySeries.length, offline]);
+
+  const siblingDevices = useMemo(() => {
+    return Object.values(allSeries)
+      .filter((s) => s.type === series.type)
+      .sort((a, b) => a.deviceId.localeCompare(b.deviceId));
+  }, [allSeries, series]);
+
+  const activeGpu = series.category === "gpu" ? gpuGroupByDeviceId.get(series.deviceId) : undefined;
+
+  const effectiveMode: DetailMode = offline ? "history" : mode;
 
   const loadHistory = useCallback(
     async (signal?: AbortSignal) => {
-      if (metricType == null || !agentId) return;
-
       const fromMs = fromDatetimeLocalValue(fromLocal);
       const toMs = fromDatetimeLocalValue(toLocal);
       if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) {
@@ -86,16 +196,14 @@ export function DetailPage() {
           from: new Date(fromMs).toISOString(),
           to: new Date(toMs).toISOString(),
           metricType,
+          deviceId: seriesDeviceId,
           limit: METRICS_LIMIT,
           signal,
         });
 
-        const filtered = points.filter((p) => pointMatchesDevice(p.device_id, seriesDeviceId));
-        const parsed = filtered
-          .map((p) => ({ tMs: Date.parse(p.ts), value: p.value }))
-          .filter((p) => Number.isFinite(p.tMs) && Number.isFinite(p.value))
-          .sort((a, b) => a.tMs - b.tMs);
-
+        const parsed = parseMetricPoints(
+          points.filter((p) => pointMatchesDevice(p.device_id, seriesDeviceId)),
+        );
         setHistoryTimes(parsed.map((p) => p.tMs));
         setHistoryValues(parsed.map((p) => p.value));
       } catch (err) {
@@ -116,39 +224,24 @@ export function DetailPage() {
   );
 
   useEffect(() => {
-    if (mode !== "history" || metricType == null || !agentId) return;
+    if (effectiveMode !== "history") return;
     const controller = new AbortController();
     void loadHistory(controller.signal);
     return () => controller.abort();
-  }, [mode, loadHistory, metricType, agentId, baseUrl, fromLocal, toLocal, seriesDeviceId]);
+  }, [effectiveMode, loadHistory]);
 
-  const applyPreset = useCallback((ms: number) => {
-    const now = Date.now();
-    setRangePresetMs(ms);
-    setFromLocal(toDatetimeLocalValue(now - ms));
-    setToLocal(toDatetimeLocalValue(now));
-  }, []);
+  const applyPreset = useCallback(
+    (ms: number) => {
+      const to = historyAnchorMs(offline, lastSeenMs);
+      setRangePresetMs(ms);
+      setFromLocal(toDatetimeLocalValue(to - ms));
+      setToLocal(toDatetimeLocalValue(to));
+    },
+    [offline, lastSeenMs],
+  );
 
-  const onRangeFormSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    if (mode === "history") void loadHistory();
-  };
-
-  const activeValues = mode === "history" ? historyValues : (series?.values ?? []);
+  const activeValues = effectiveMode === "history" ? historyValues : series.values;
   const stats = useMemo(() => computeStats(activeValues), [activeValues]);
-
-  if (!series) {
-    return (
-      <div className="flex h-full min-h-[60vh] flex-col items-center justify-center gap-3 text-center">
-        <p className="text-xs text-muted-foreground">
-          This metric is no longer in the live window.
-        </p>
-        <Button variant="outline" size="sm" onClick={() => setView("dashboard")}>
-          <ArrowLeftIcon /> Back to dashboard
-        </Button>
-      </div>
-    );
-  }
 
   const category = CATEGORIES.find((c) => c.id === series.category);
   const Icon = category?.icon;
@@ -159,34 +252,55 @@ export function DetailPage() {
   };
 
   const historyReady = historyTimes.length > 1;
-  const showHistoryChart = mode === "live" || historyReady;
+  const showChart = effectiveMode === "live" || historyReady;
   const showHistoryEmpty =
-    mode === "history" && !historyLoading && !historyDbDisabled && !historyError && !historyReady;
-  const showInitialHistoryLoad = mode === "history" && historyLoading && !historyReady;
+    effectiveMode === "history" &&
+    !historyLoading &&
+    !historyDbDisabled &&
+    !historyError &&
+    !historyReady;
+  const showInitialHistoryLoad = effectiveMode === "history" && historyLoading && !historyReady;
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-1 flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <button
           type="button"
           className="hover:text-foreground"
           onClick={() => setView("dashboard")}
         >
-          Dashboard
+          {offline ? "Agent History" : "Dashboard"}
         </button>
         <span>/</span>
         <span className="text-foreground">{category?.label}</span>
         <span>/</span>
         <span className="text-foreground">{series.label}</span>
-        {series.deviceLabel && (
-          <span className="text-muted-foreground/70">· {series.deviceLabel}</span>
+        {activeGpu ? (
+          <span className="inline-flex items-center gap-1.5 text-muted-foreground/80">
+            <span>·</span>
+            <span
+              className="size-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: activeGpu.color }}
+              aria-hidden
+            />
+            <span>{activeGpu.label}</span>
+            {activeGpu.pciAddress && (
+              <span className="text-muted-foreground/60">({activeGpu.pciAddress})</span>
+            )}
+          </span>
+        ) : (
+          series.deviceLabel && (
+            <span className="text-muted-foreground/70">· {series.deviceLabel}</span>
+          )
         )}
 
         <div className="ml-auto flex items-center gap-1 rounded-none border border-border p-0.5">
           <Button
             type="button"
-            variant={mode === "live" ? "secondary" : "ghost"}
+            variant={effectiveMode === "live" ? "secondary" : "ghost"}
             size="xs"
+            disabled={offline}
+            title={offline ? "Agent is offline — live streaming unavailable" : "Live stream"}
             onClick={() => setMode("live")}
           >
             <PulseIcon />
@@ -194,7 +308,7 @@ export function DetailPage() {
           </Button>
           <Button
             type="button"
-            variant={mode === "history" ? "secondary" : "ghost"}
+            variant={effectiveMode === "history" ? "secondary" : "ghost"}
             size="xs"
             onClick={() => setMode("history")}
           >
@@ -204,10 +318,27 @@ export function DetailPage() {
         </div>
       </div>
 
+      {offline && !historyDbDisabled && (
+        <OfflineBanner lastSeenMs={lastSeenMs} subtitle="Stored history" />
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {Icon && <Icon className="size-5 text-muted-foreground" />}
           <h1 className="font-heading text-lg font-medium">{series.label}</h1>
+          {activeGpu && (
+            <Badge variant="outline" className="gap-1.5 text-[11px]">
+              <span
+                className="size-2 shrink-0 rounded-full"
+                style={{ backgroundColor: activeGpu.color }}
+                aria-hidden
+              />
+              <span>{activeGpu.label}</span>
+              {activeGpu.pciAddress && (
+                <span className="text-muted-foreground">{activeGpu.pciAddress}</span>
+              )}
+            </Badge>
+          )}
         </div>
         <Button
           type="button"
@@ -220,117 +351,144 @@ export function DetailPage() {
         </Button>
       </div>
 
-      {mode === "history" && (
-        <form
-          onSubmit={onRangeFormSubmit}
-          className="flex flex-wrap items-end gap-2 rounded-none border border-border bg-muted/20 p-3"
-        >
-          <div className="flex flex-wrap gap-1">
-            {RANGE_PRESETS.map(({ label, ms }) => (
+      {siblingDevices.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-[10px] tracking-wide text-muted-foreground uppercase">
+            Device
+          </span>
+          {siblingDevices.map((sibling) => {
+            const gpu =
+              sibling.category === "gpu" ? gpuGroupByDeviceId.get(sibling.deviceId) : undefined;
+            const isActive = sibling.key === series.key;
+            return (
               <Button
-                key={label}
+                key={sibling.key}
                 type="button"
-                variant={rangePresetMs === ms ? "secondary" : "outline"}
                 size="xs"
-                onClick={() => applyPreset(ms)}
+                variant={isActive ? "secondary" : "outline"}
+                onClick={() => openDetail(sibling.key, agent.id, sibling)}
+                title={gpu?.pciAddress ?? sibling.deviceLabel}
+                className="gap-1.5"
               >
-                {label}
+                {gpu && (
+                  <span
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: gpu.color }}
+                    aria-hidden
+                  />
+                )}
+                <span>{gpu ? gpu.label : (sibling.deviceLabel ?? sibling.deviceId)}</span>
+                {gpu?.pciAddress && (
+                  <span className="hidden text-[10px] text-muted-foreground sm:inline">
+                    {gpu.pciAddress}
+                  </span>
+                )}
+                {Number.isFinite(sibling.last) && (
+                  <span className="text-[10px] text-muted-foreground tabular-nums">
+                    · {fmt(sibling.last)}
+                  </span>
+                )}
               </Button>
-            ))}
-          </div>
-          <div className="flex flex-col gap-1">
-            <Label className="text-[10px] text-muted-foreground">From</Label>
-            <Input
-              type="datetime-local"
-              value={fromLocal}
-              onChange={(e) => {
-                setRangePresetMs(-1);
-                setFromLocal(e.target.value);
-              }}
-              className="h-7 w-44 font-mono text-[11px]"
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <Label className="text-[10px] text-muted-foreground">To</Label>
-            <Input
-              type="datetime-local"
-              value={toLocal}
-              onChange={(e) => {
-                setRangePresetMs(-1);
-                setToLocal(e.target.value);
-              }}
-              className="h-7 w-44 font-mono text-[11px]"
-            />
-          </div>
-          <Button type="submit" size="sm" variant="outline" disabled={historyLoading}>
-            <ArrowsClockwiseIcon className={historyLoading ? "animate-spin" : undefined} />
-            Refresh
-          </Button>
-        </form>
+            );
+          })}
+        </div>
       )}
 
-      {historyDbDisabled && mode === "history" && (
-        <Alert variant="warning">
-          <AlertDescription>Historical database is not enabled on this server</AlertDescription>
-          <AlertAction>
-            <Button type="button" size="xs" variant="outline" onClick={() => setMode("live")}>
-              Switch to Live
-            </Button>
-          </AlertAction>
-        </Alert>
-      )}
-
-      {historyError && mode === "history" && !historyDbDisabled && (
-        <Alert variant="destructive">
-          <AlertDescription>{historyError}</AlertDescription>
-        </Alert>
-      )}
-
-      <Card className="gap-0 p-0">
-        <DetailChartFilters
-          value={chartFilters}
-          onChange={setChartFilters}
-          trailing={
-            showInitialHistoryLoad ? (
-              <span className="text-[10px] text-muted-foreground">Loading history…</span>
-            ) : mode === "history" && historyLoading && historyReady ? (
-              <ArrowsClockwiseIcon
-                className="size-3 animate-spin text-muted-foreground"
-                aria-hidden
-              />
-            ) : null
+      {effectiveMode === "history" && historyDbDisabled ? (
+        <DatabaseDisabledState
+          description={
+            offline
+              ? "Offline agents only expose stored history when database persistence is enabled."
+              : "Enable database persistence on the server to query historical ranges."
+          }
+          calloutSuffix="on the server to view stored history."
+          action={
+            offline ? (
+              <Button type="button" size="xs" variant="ghost" onClick={() => setView("dashboard")}>
+                Back
+              </Button>
+            ) : (
+              <Button type="button" size="xs" variant="ghost" onClick={() => setMode("live")}>
+                Switch to Live
+              </Button>
+            )
           }
         />
-        {showHistoryChart ? (
-          <LiveChart
-            series={series}
-            height={320}
-            times={mode === "history" ? historyTimes : undefined}
-            values={mode === "history" ? historyValues : undefined}
-            filters={chartFilters}
-          />
-        ) : showHistoryEmpty ? (
-          <div className="flex h-[320px] items-center justify-center text-xs text-muted-foreground">
-            No data in this range
-          </div>
-        ) : (
-          <div className="h-[320px]" />
-        )}
-      </Card>
+      ) : (
+        <>
+          {effectiveMode === "history" && (
+            <HistoryRangeBar
+              activePresetMs={rangePresetMs}
+              fromLocal={fromLocal}
+              toLocal={toLocal}
+              loading={historyLoading}
+              onSelectPreset={applyPreset}
+              onFromChange={(value) => {
+                setRangePresetMs(-1);
+                setFromLocal(value);
+              }}
+              onToChange={(value) => {
+                setRangePresetMs(-1);
+                setToLocal(value);
+              }}
+              onSubmit={() => {
+                if (effectiveMode === "history") void loadHistory();
+              }}
+            />
+          )}
 
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-3">
-        <Stat label="Current" value={fmt(stats.last)} />
-        <Stat label="Min" value={fmt(stats.min)} />
-        <Stat label="Max" value={fmt(stats.max)} />
-        <Stat label="Mean" value={fmt(stats.mean)} />
-        <Stat label="Std Dev" value={fmt(stats.stddev)} />
-        <Stat label="Samples" value={String(stats.count)} />
-      </div>
-      <p className="text-[10px] text-muted-foreground/70">
-        {mode === "live"
-          ? "Statistics are computed over the live window buffered since connecting."
-          : "Statistics are computed over the loaded history range."}
-      </p>
+          {historyError && effectiveMode === "history" && (
+            <Callout tone="error">{historyError}</Callout>
+          )}
+
+          <Card className="gap-0 p-0">
+            <DetailChartFilters
+              value={chartFilters}
+              onChange={setChartFilters}
+              trailing={
+                showInitialHistoryLoad ? (
+                  <span className="text-[10px] text-muted-foreground">Loading history…</span>
+                ) : effectiveMode === "history" && historyLoading && historyReady ? (
+                  <ArrowsClockwiseIcon
+                    className="size-3 animate-spin text-muted-foreground"
+                    aria-hidden
+                  />
+                ) : null
+              }
+            />
+            {showChart ? (
+              <LiveChart
+                series={series}
+                color={activeGpu?.color}
+                height={320}
+                times={effectiveMode === "history" ? historyTimes : undefined}
+                values={effectiveMode === "history" ? historyValues : undefined}
+                filters={chartFilters}
+              />
+            ) : showHistoryEmpty ? (
+              <div className="flex h-[320px] items-center justify-center text-xs text-muted-foreground">
+                No data in this range
+              </div>
+            ) : (
+              <div className="h-[320px]" />
+            )}
+          </Card>
+
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-3">
+            <Stat label={effectiveMode === "live" ? "Current" : "Last"} value={fmt(stats.last)} />
+            <Stat label="Min" value={fmt(stats.min)} />
+            <Stat label="Max" value={fmt(stats.max)} />
+            <Stat label="Mean" value={fmt(stats.mean)} />
+            <Stat label="Std Dev" value={fmt(stats.stddev)} />
+            <Stat label="Samples" value={String(stats.count)} />
+          </div>
+          <p className="text-[10px] text-muted-foreground/70">
+            {effectiveMode === "live"
+              ? "Statistics are computed over the live window buffered since connecting."
+              : "Statistics are computed over the loaded history range."}
+          </p>
+        </>
+      )}
     </div>
   );
 }

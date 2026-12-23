@@ -3,27 +3,35 @@ package hub
 import (
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 	eventbus "github.com/monvit/volta/server/internal/eventBus"
 	"google.golang.org/protobuf/proto"
 )
 
+const (
+	wsWriteTimeout = 10 * time.Second
+	wsPongTimeout  = 60 * time.Second
+	wsPingInterval = 30 * time.Second
+	wsMaxReadBytes = 512
+)
+
 type WSClient struct {
 	conn    *websocket.Conn
 	agentID string
 	sub     *eventbus.Subscriber
-	send    chan []byte
+	done    chan struct{}
 }
 
 type WSHub struct {
-	bus      *eventbus.EventBus
-	upgrader websocket.Upgrader
-	register chan *WSClient
-	remove   chan *WSClient
-	clients  map[*WSClient]struct{}
-	shutdown chan struct{}
-	mu       sync.Mutex
+	bus       *eventbus.EventBus
+	upgrader  websocket.Upgrader
+	clients   map[*WSClient]struct{}
+	closed    bool
+	shutdown  chan struct{}
+	closeOnce sync.Once
+	mu        sync.Mutex
 }
 
 func New(bus *eventbus.EventBus, allowedOrigins []string) *WSHub {
@@ -46,59 +54,124 @@ func New(bus *eventbus.EventBus, allowedOrigins []string) *WSHub {
 				return ok
 			},
 		},
-		register: make(chan *WSClient, 16),
-		remove:   make(chan *WSClient, 16),
 		clients:  make(map[*WSClient]struct{}),
 		shutdown: make(chan struct{}),
 	}
 }
 
-func (h *WSHub) Run() {
-	for {
-		select {
-		case c := <-h.register:
-			h.mu.Lock()
-			h.clients[c] = struct{}{}
-			h.mu.Unlock()
-			go h.pumpToClient(c)
+func (h *WSHub) Close() {
+	h.closeOnce.Do(func() {
+		h.mu.Lock()
+		h.closed = true
+		close(h.shutdown)
+		h.mu.Unlock()
+	})
+}
 
-		case c := <-h.remove:
-			h.bus.Unsubscribe(c.sub)
-			h.mu.Lock()
-			delete(h.clients, c)
-			h.mu.Unlock()
-		case <-h.shutdown:
-			h.mu.Lock()
-			for c := range h.clients {
-				h.bus.Unsubscribe(c.sub)
-				c.conn.Close()
-				delete(h.clients, c)
-			}
-			h.mu.Unlock()
+func (h *WSHub) removeClient(c *WSClient) {
+	h.mu.Lock()
+	_, exists := h.clients[c]
+	delete(h.clients, c)
+	h.mu.Unlock()
+	if exists {
+		h.bus.Unsubscribe(c.sub)
+	}
+}
+
+func (h *WSHub) readPump(c *WSClient) {
+	defer close(c.done)
+	c.conn.SetReadLimit(wsMaxReadBytes)
+	_ = c.conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
+	c.conn.SetPongHandler(func(string) error {
+		return c.conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
+	})
+	for {
+		if _, _, err := c.conn.ReadMessage(); err != nil {
 			return
 		}
 	}
 }
 
-func (h *WSHub) Close() {
-	close(h.shutdown)
-}
-
 func (h *WSHub) pumpToClient(c *WSClient) {
-	defer func() { h.remove <- c }()
-	for batch := range c.sub.Ch() {
-		data, _ := proto.Marshal(batch)
-		c.conn.WriteMessage(websocket.BinaryMessage, data)
+	ticker := time.NewTicker(wsPingInterval)
+	defer func() {
+		ticker.Stop()
+		_ = c.conn.Close()
+		h.removeClient(c)
+	}()
+
+	sendClose := func(code int, reason string) {
+		_ = c.conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(code, reason),
+			time.Now().Add(time.Second),
+		)
+	}
+
+	for {
+		select {
+		case batch, ok := <-c.sub.Ch():
+			if !ok {
+				sendClose(websocket.CloseNormalClosure, "agent disconnected")
+				return
+			}
+			data, err := proto.Marshal(batch)
+			if err != nil {
+				continue
+			}
+			_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+			if err := c.conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
+				return
+			}
+		case <-ticker.C:
+			if err := c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsWriteTimeout)); err != nil {
+				return
+			}
+		case <-c.done:
+			return
+		case <-h.shutdown:
+			sendClose(websocket.CloseGoingAway, "server shutting down")
+			return
+		}
 	}
 }
 
 func (h *WSHub) HandleWS(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	closed := h.closed
+	h.mu.Unlock()
+	if closed {
+		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+		return
+	}
+
 	agentID := r.URL.Query().Get("agent_id")
 	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	sub := h.bus.Subscribe(agentID)
-	client := &WSClient{conn: conn, agentID: agentID, sub: sub}
-	h.register <- client
+
+	client := &WSClient{
+		conn:    conn,
+		agentID: agentID,
+		done:    make(chan struct{}),
+	}
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		_ = conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutting down"),
+			time.Now().Add(time.Second),
+		)
+		_ = conn.Close()
+		return
+	}
+	client.sub = h.bus.Subscribe(agentID)
+	h.clients[client] = struct{}{}
+	h.mu.Unlock()
+
+	go h.readPump(client)
+	go h.pumpToClient(client)
 }
